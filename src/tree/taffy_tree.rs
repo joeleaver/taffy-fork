@@ -5,6 +5,7 @@ use slotmap::SecondaryMap;
 use slotmap::SparseSecondaryMap as SecondaryMap;
 use slotmap::{DefaultKey, SlotMap};
 
+use super::stored_style::StoredStyle;
 #[cfg(feature = "block_layout")]
 use crate::block::BlockContext;
 use crate::geometry::Size;
@@ -94,7 +95,10 @@ impl Default for TaffyConfig {
 #[derive(Debug, Clone, PartialEq)]
 struct NodeData {
     /// The layout strategy used by this node
-    pub(crate) style: Style,
+    ///
+    /// RINCH: boxed, and absent for the default style (see [`StoredStyle`]), where it was a
+    /// 592-byte `Style` inline in every slot.
+    pub(crate) style: StoredStyle,
 
     /// The always unrounded results of the layout computation. We must store this separately from the rounded
     /// layout to avoid errors from rounding already-rounded values. See <https://github.com/DioxusLabs/taffy/issues/501>.
@@ -118,9 +122,9 @@ struct NodeData {
 impl NodeData {
     /// Create the data for a new node
     #[must_use]
-    pub const fn new(style: Style) -> Self {
+    pub fn new(style: Style) -> Self {
         Self {
-            style,
+            style: StoredStyle::new(style),
             cache: Cache::new(),
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
@@ -163,6 +167,10 @@ pub struct TaffyTree<NodeContext = ()> {
 
     /// Layout mode configuration
     config: TaffyConfig,
+
+    /// RINCH: [`Style::DEFAULT`], which every node without a style of its own reads (see
+    /// [`StoredStyle`]); one per tree, as a `static` cannot hold a `Style`
+    default_style: Style,
 }
 
 impl Default for TaffyTree {
@@ -228,7 +236,7 @@ impl<NodeContext> PrintTree for TaffyTree<NodeContext> {
     #[inline(always)]
     fn get_debug_label(&self, node_id: NodeId) -> &'static str {
         let node = &self.nodes[node_id.into()];
-        let display = node.style.display;
+        let display = node.style.get(&self.default_style).display;
         let num_children = self.child_count(node_id);
 
         match (num_children, display) {
@@ -241,7 +249,7 @@ impl<NodeContext> PrintTree for TaffyTree<NodeContext> {
             #[cfg(feature = "flexbox")]
             (_, Display::Flex) => {
                 use crate::FlexDirection;
-                match node.style.flex_direction {
+                match node.style.get(&self.default_style).flex_direction {
                     FlexDirection::Row | FlexDirection::RowReverse => "FLEX ROW",
                     FlexDirection::Column | FlexDirection::ColumnReverse => "FLEX COL",
                 }
@@ -401,7 +409,7 @@ where
         inputs: LayoutInput,
         #[cfg(feature = "block_layout")] block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
-        let display_mode = self.taffy.nodes[node_id.into()].style.display;
+        let display_mode = self.taffy.nodes[node_id.into()].style.get(&self.taffy.default_style).display;
         let has_children = self.child_count(node_id) > 0;
 
         debug_log!(display_mode);
@@ -419,7 +427,7 @@ where
             (Display::Grid, true) => compute_grid_layout(self, node_id, inputs),
             (_, false) => {
                 let node_key = node_id.into();
-                let style = &self.taffy.nodes[node_key].style;
+                let style = self.taffy.nodes[node_key].style.get(&self.taffy.default_style);
                 let has_context = self.taffy.nodes[node_key].has_context;
                 let node_context = has_context.then(|| self.taffy.node_context_data.get_mut(node_key)).flatten();
                 self.measure_function.measure(
@@ -481,7 +489,7 @@ where
 
     #[inline(always)]
     fn get_core_container_style(&self, node_id: NodeId) -> Self::CoreContainerStyle<'_> {
-        &self.taffy.nodes[node_id.into()].style
+        self.taffy.nodes[node_id.into()].style.get(&self.taffy.default_style)
     }
 
     #[inline(always)]
@@ -590,12 +598,12 @@ where
 
     #[inline(always)]
     fn get_flexbox_container_style(&self, node_id: NodeId) -> Self::FlexboxContainerStyle<'_> {
-        &self.taffy.nodes[node_id.into()].style
+        self.taffy.nodes[node_id.into()].style.get(&self.taffy.default_style)
     }
 
     #[inline(always)]
     fn get_flexbox_child_style(&self, child_node_id: NodeId) -> Self::FlexboxItemStyle<'_> {
-        &self.taffy.nodes[child_node_id.into()].style
+        self.taffy.nodes[child_node_id.into()].style.get(&self.taffy.default_style)
     }
 }
 
@@ -615,12 +623,12 @@ where
 
     #[inline(always)]
     fn get_grid_container_style(&self, node_id: NodeId) -> Self::GridContainerStyle<'_> {
-        &self.taffy.nodes[node_id.into()].style
+        self.taffy.nodes[node_id.into()].style.get(&self.taffy.default_style)
     }
 
     #[inline(always)]
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_> {
-        &self.taffy.nodes[child_node_id.into()].style
+        self.taffy.nodes[child_node_id.into()].style.get(&self.taffy.default_style)
     }
 
     #[inline(always)]
@@ -667,6 +675,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
             parents: SlotMap::with_capacity(capacity),
             node_context_data: SecondaryMap::with_capacity(capacity),
             config: TaffyConfig::default(),
+            default_style: Style::DEFAULT,
         }
     }
 
@@ -947,7 +956,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Sets the [`Style`] of the provided `node`
     #[inline]
     pub fn set_style(&mut self, node: NodeId, style: Style) -> TaffyResult<()> {
-        self.nodes[node.into()].style = style;
+        self.nodes[node.into()].style.set(style);
         self.mark_dirty(node)?;
         Ok(())
     }
@@ -955,7 +964,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Gets the [`Style`] of the provided `node`
     #[inline]
     pub fn style(&self, node: NodeId) -> TaffyResult<&Style> {
-        Ok(&self.nodes[node.into()].style)
+        Ok(self.nodes[node.into()].style.get(&self.default_style))
     }
 
     /// Return this node layout relative to its parent
@@ -1194,6 +1203,31 @@ mod tests {
 
         // node should be in the taffy tree and have no children
         assert!(taffy.child_count(node) == 0);
+    }
+
+    /// RINCH: what a node costs in the tree's slotmap. It was 1,432 bytes: a 592-byte `Style`
+    /// and a 648-byte `Cache` inline, both now out of line until they hold something (see
+    /// `StoredStyle` and `Cache::measure_entries`). The two `Layout`s (92 bytes each) remain.
+    #[cfg(all(feature = "std", not(feature = "detailed_layout_info")))]
+    #[test]
+    fn a_node_is_small_until_it_holds_a_style_or_measurements() {
+        assert_eq!(core::mem::size_of::<NodeData>(), 344);
+        assert_eq!(core::mem::size_of::<Cache>(), 144);
+    }
+
+    #[test]
+    fn a_node_reads_back_the_style_it_was_given_default_or_not() {
+        let mut taffy: TaffyTree<()> = TaffyTree::new();
+        let plain = taffy.new_leaf(Style::default()).unwrap();
+        let block = Style { display: Display::Block, flex_grow: 2.0, ..Default::default() };
+        let styled = taffy.new_leaf(block.clone()).unwrap();
+        assert_eq!(*taffy.style(plain).unwrap(), Style::default());
+        assert_eq!(*taffy.style(styled).unwrap(), block);
+
+        taffy.set_style(plain, block.clone()).unwrap();
+        taffy.set_style(styled, Style::default()).unwrap();
+        assert_eq!(*taffy.style(plain).unwrap(), block);
+        assert_eq!(*taffy.style(styled).unwrap(), Style::default());
     }
 
     #[test]
