@@ -20,6 +20,24 @@ use crate::RequestedAxis;
 /// changed (rinch #2136).
 const CACHE_SIZE: usize = 16;
 
+/// RINCH: a node's measure entries, grown as they are filled (see `Cache::measure_entries`)
+#[cfg(any(feature = "std", feature = "alloc"))]
+type MeasureEntries = crate::util::sys::Vec<CacheEntry<Size<f32>>>;
+/// RINCH: a node's measure entries, in place where there is no allocator
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+type MeasureEntries = arrayvec::ArrayVec<CacheEntry<Size<f32>>, CACHE_SIZE>;
+
+/// An empty [`MeasureEntries`], which allocates nothing
+#[cfg(any(feature = "std", feature = "alloc"))]
+const fn new_measure_entries() -> MeasureEntries {
+    crate::util::sys::Vec::new()
+}
+/// An empty [`MeasureEntries`]
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+const fn new_measure_entries() -> MeasureEntries {
+    arrayvec::ArrayVec::new_const()
+}
+
 // Manually written-out results of float to u32 bit casts because
 // `f32::to_bits` is not yet const at our MSRV.
 
@@ -91,14 +109,42 @@ fn size_mixed_cache_key(kd: Size<Option<f32>>, avs: Size<AvailableSpace>) -> u64
     (mixed_cache_key(kd.width, avs.width) as u64) << 32 | mixed_cache_key(kd.height, avs.height) as u64
 }
 
+/// A `u64` stored as two `u32`s, so that a [`CacheKey`] is 4-byte aligned
+///
+/// RINCH: with `u64` fields the key was 8-byte aligned and its three `bool`s padded it from 19
+/// bytes to 24. Every cache entry holds a key, so this makes a measure entry 28 bytes, not 32,
+/// and the final layout entry 80, not 88.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+struct PackedU64 {
+    /// The high 32 bits
+    high: u32,
+    /// The low 32 bits
+    low: u32,
+}
+
+impl PackedU64 {
+    /// Split `value` into its two halves
+    #[inline(always)]
+    const fn new(value: u64) -> Self {
+        Self { high: (value >> 32) as u32, low: value as u32 }
+    }
+
+    /// The `u64` this holds
+    #[inline(always)]
+    const fn get(self) -> u64 {
+        (self.high as u64) << 32 | self.low as u64
+    }
+}
+
 /// Space-optimised cache key that packs bits into as small a size as possible
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 struct CacheKey {
     /// The initial cached size of the node itself
-    kd_available_space: u64,
+    kd_available_space: PackedU64,
     /// The initial cached size of the parent's node
-    parent_size: u64,
+    parent_size: PackedU64,
     /// Whether each known dimension is definite. Normalized such that an axis
     /// without a known dimension is always `true`.
     known_dimensions_are_definite: Size<bool>,
@@ -111,18 +157,18 @@ impl CacheKey {
     #[allow(dead_code)]
     /// Return the parent size with the extra bits that encode the requested axis masked out
     fn parent_size(&self) -> u64 {
-        self.parent_size & NON_SIGN_BITS_MASK
+        self.parent_size.get() & NON_SIGN_BITS_MASK
     }
 
     /// Return the parent size with the extra bits that encode the requested axis masked out
     /// And the y-axis value masked out
     fn x_axis_parent_size(&self) -> u64 {
-        self.parent_size & (X_AXIS_VALUE_MASK & NON_SIGN_BITS_MASK)
+        self.parent_size.get() & (X_AXIS_VALUE_MASK & NON_SIGN_BITS_MASK)
     }
 
     /// Return the bits that encode the requested axis
     fn requested_axis_bits(&self) -> u64 {
-        self.parent_size & BOTH_SIGN_BITS_MASK
+        self.parent_size.get() & BOTH_SIGN_BITS_MASK
     }
 
     /// Whether a cached entry with this key contains a valid size for the axis requested by `other`.
@@ -144,8 +190,8 @@ impl From<&LayoutInput> for CacheKey {
         };
 
         Self {
-            kd_available_space: size_mixed_cache_key(input.known_dimensions, input.available_space),
-            parent_size: (size_option_cache_key(input.parent_size) & NON_SIGN_BITS_MASK) | extra_bits,
+            kd_available_space: PackedU64::new(size_mixed_cache_key(input.known_dimensions, input.available_space)),
+            parent_size: PackedU64::new((size_option_cache_key(input.parent_size) & NON_SIGN_BITS_MASK) | extra_bits),
             known_dimensions_are_definite: input
                 .known_dimensions_are_definite
                 .zip_map(input.known_dimensions, |is_definite, kd| is_definite || kd.is_none()),
@@ -170,8 +216,18 @@ pub(crate) struct CacheEntry<T> {
 pub struct Cache {
     /// The cache entry for the node's final layout
     final_layout_entry: Option<CacheEntry<LayoutOutput>>,
-    /// The cache entries for the node's preliminary size measurements
-    measure_entries: [Option<CacheEntry<Size<f32>>>; CACHE_SIZE],
+    /// The cache entries for the node's preliminary size measurements, at most [`CACHE_SIZE`]
+    ///
+    /// RINCH: grown as they are filled, where it was a `[Option<_>; CACHE_SIZE]` of 512 bytes in
+    /// every node. Most nodes never fill more than a few (and a node no algorithm measures, such
+    /// as an inline box laid out by its parent's own text layout, none), so this holds only what
+    /// a node was measured with. Entries are only ever filled at `next_measure_entry`, which
+    /// walks the slots in order from the first, and none is emptied but by [`Cache::clear`], so
+    /// until all `CACHE_SIZE` are full the filled ones are exactly the first `len` and the next
+    /// is at `len`: pushing fills the same slot the array did, and the hits, misses and
+    /// evictions are those of the array. [`Cache::clear`] keeps the capacity, so a node measured
+    /// again after a change does not allocate again.
+    measure_entries: MeasureEntries,
     /// Tracks which measure entries have been used since the eviction cursor last passed them
     recently_used_entries: u16,
     /// The next measure entry to consider replacing
@@ -194,7 +250,7 @@ impl Cache {
     pub const fn new() -> Self {
         Self {
             final_layout_entry: None,
-            measure_entries: [None; CACHE_SIZE],
+            measure_entries: new_measure_entries(),
             recently_used_entries: 0,
             next_measure_entry: 0,
             table_baseline_entry: None,
@@ -224,7 +280,6 @@ impl Cache {
             RunMode::PerformLayout => self.final_layout_entry.filter(|entry| entry.key == key).map(|e| e.content),
             RunMode::ComputeSize => {
                 for (index, entry) in self.measure_entries.iter().enumerate() {
-                    let Some(entry) = entry else { continue };
                     if entry.key.kd_available_space == key.kd_available_space
                         && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
                         && entry.key.known_height_is_outer == key.known_height_is_outer
@@ -262,11 +317,24 @@ impl Cache {
                     return;
                 }
                 self.is_empty = false;
-                if let Some(index) =
-                    self.measure_entries.iter().position(|entry| entry.is_some_and(|entry| entry.key == key))
-                {
-                    self.measure_entries[index].as_mut().unwrap().content = layout_output.size;
+                if let Some(index) = self.measure_entries.iter().position(|entry| entry.key == key) {
+                    self.measure_entries[index].content = layout_output.size;
                     self.recently_used_entries |= 1 << index;
+                    return;
+                }
+                let entry = CacheEntry { key, content: layout_output.size };
+                if self.measure_entries.len() < CACHE_SIZE {
+                    // Not yet full: the cursor is at the first empty slot, and no slot from it
+                    // on has been used (see `measure_entries`), so the clock walk below would
+                    // stop where it starts.
+                    debug_assert_eq!(self.next_measure_entry as usize, self.measure_entries.len());
+                    let entry_index = self.measure_entries.len();
+                    self.measure_entries.push(entry);
+                    self.recently_used_entries |= 1 << entry_index;
+                    self.next_measure_entry = (entry_index + 1) as u8;
+                    if self.next_measure_entry == CACHE_SIZE as u8 {
+                        self.next_measure_entry = 0;
+                    }
                     return;
                 }
                 while self.recently_used_entries & (1 << self.next_measure_entry) != 0 {
@@ -277,7 +345,7 @@ impl Cache {
                     }
                 }
                 let entry_index = self.next_measure_entry as usize;
-                self.measure_entries[entry_index] = Some(CacheEntry { key, content: layout_output.size });
+                self.measure_entries[entry_index] = entry;
                 self.recently_used_entries |= 1 << entry_index;
                 self.next_measure_entry += 1;
                 if self.next_measure_entry == CACHE_SIZE as u8 {
@@ -295,7 +363,7 @@ impl Cache {
         }
         self.is_empty = true;
         self.final_layout_entry = None;
-        self.measure_entries = [None; CACHE_SIZE];
+        self.measure_entries.clear();
         self.recently_used_entries = 0;
         self.next_measure_entry = 0;
         self.table_baseline_entry = None;
@@ -316,9 +384,7 @@ impl Cache {
 
     /// Returns true if all cache entries are None, else false
     pub fn is_empty(&self) -> bool {
-        self.final_layout_entry.is_none()
-            && self.table_baseline_entry.is_none()
-            && !self.measure_entries.iter().any(|entry| entry.is_some())
+        self.final_layout_entry.is_none() && self.table_baseline_entry.is_none() && self.measure_entries.is_empty()
     }
 }
 
@@ -391,7 +457,7 @@ mod tests {
         cache.store(&input(2.0), output(2.0));
         cache.store(&input(1.0), output(3.0));
 
-        assert_eq!(cache.measure_entries.iter().flatten().count(), 2);
+        assert_eq!(cache.measure_entries.len(), 2);
         assert_eq!(cache.get(&input(1.0)), Some(output(3.0)));
     }
 
@@ -416,10 +482,141 @@ mod tests {
         cache.store(&input(1.0), output(1.0));
         cache.store(&input(2.0), output(2.0));
         cache.recently_used_entries = 0;
-        let entries = cache.measure_entries;
+        let entries = cache.measure_entries.clone();
 
         assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
         assert_eq!(cache.measure_entries, entries);
         assert_ne!(cache.recently_used_entries, 0);
+    }
+
+    /// RINCH: the measure entries cost a node nothing until it is measured, the key is 4-byte
+    /// aligned, and the whole cache is 144 bytes (it was 648, a `[Option<_>; 16]` of 32-byte
+    /// entries inline in every node).
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[test]
+    fn the_cache_holds_its_measure_entries_out_of_line() {
+        assert_eq!(core::mem::size_of::<CacheKey>(), 20);
+        assert_eq!(core::mem::size_of::<CacheEntry<Size<f32>>>(), 28);
+        assert_eq!(core::mem::size_of::<Option<CacheEntry<LayoutOutput>>>(), 80);
+        assert_eq!(core::mem::size_of::<Cache>(), 144);
+        assert_eq!(Cache::new().measure_entries.capacity(), 0);
+    }
+
+    /// RINCH: clearing a cache keeps its entries' allocation, so a node measured again after a
+    /// change does not allocate again.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[test]
+    fn clearing_keeps_the_measure_entries_allocation() {
+        let mut cache = Cache::new();
+        for width in 0..3 {
+            cache.store(&input(width as f32), output(width as f32));
+        }
+        let capacity = cache.measure_entries.capacity();
+        assert!(capacity >= 3);
+        assert!(matches!(cache.clear(), ClearState::Cleared));
+        assert!(cache.is_empty());
+        assert_eq!(cache.measure_entries.capacity(), capacity);
+        assert_eq!(cache.get(&input(1.0)), None);
+    }
+
+    /// The measure cache as it was before its entries were grown on demand: a fixed array of
+    /// optional entries with the same clock eviction. The growable cache must answer exactly as
+    /// this one does, so moving to it changed no hit, miss or eviction.
+    struct ArrayMeasureCache {
+        entries: [Option<CacheEntry<Size<f32>>>; CACHE_SIZE],
+        recently_used: u16,
+        next: u8,
+    }
+
+    impl ArrayMeasureCache {
+        fn new() -> Self {
+            Self { entries: [None; CACHE_SIZE], recently_used: 0, next: 0 }
+        }
+
+        fn get(&mut self, input: &LayoutInput) -> Option<LayoutOutput> {
+            let key = CacheKey::from(input);
+            for (index, entry) in self.entries.iter().enumerate() {
+                let Some(entry) = entry else { continue };
+                if entry.key.kd_available_space == key.kd_available_space
+                    && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
+                    && entry.key.known_height_is_outer == key.known_height_is_outer
+                    && (entry.key.x_axis_parent_size() == key.x_axis_parent_size())
+                    && entry.key.size_is_valid_for(&key)
+                {
+                    self.recently_used |= 1 << index;
+                    return Some(LayoutOutput::from_outer_size(entry.content));
+                }
+            }
+            None
+        }
+
+        fn store(&mut self, input: &LayoutInput, layout_output: LayoutOutput) {
+            let key = CacheKey::from(input);
+            if let Some(index) = self.entries.iter().position(|entry| entry.is_some_and(|entry| entry.key == key)) {
+                self.entries[index].as_mut().unwrap().content = layout_output.size;
+                self.recently_used |= 1 << index;
+                return;
+            }
+            while self.recently_used & (1 << self.next) != 0 {
+                self.recently_used &= !(1 << self.next);
+                self.next += 1;
+                if self.next == CACHE_SIZE as u8 {
+                    self.next = 0;
+                }
+            }
+            let entry_index = self.next as usize;
+            self.entries[entry_index] = Some(CacheEntry { key, content: layout_output.size });
+            self.recently_used |= 1 << entry_index;
+            self.next += 1;
+            if self.next == CACHE_SIZE as u8 {
+                self.next = 0;
+            }
+        }
+    }
+
+    /// A long pseudo-random run of measures, lookups and clears over more distinct sizes than
+    /// the cache has entries, answered alike by the growable cache and the array it replaced,
+    /// slot for slot.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[test]
+    fn measure_entries_answer_as_the_fixed_array_did() {
+        use crate::util::sys::Vec;
+        let mut cache = Cache::new();
+        let mut reference = ArrayMeasureCache::new();
+        let mut state: u32 = 0x9e37_79b9;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let (mut hits, mut evictions) = (0, 0);
+        for step in 0..20_000 {
+            let roll = next() % 100;
+            // Up to 24 distinct sizes, more than CACHE_SIZE, so the clock has to evict.
+            let width = (next() % 24) as f32;
+            if roll < 2 {
+                cache.clear();
+                reference = ArrayMeasureCache::new();
+            } else if roll < 55 {
+                let answer = cache.get(&input(width));
+                assert_eq!(answer, reference.get(&input(width)), "lookup at step {step}");
+                hits += usize::from(answer.is_some());
+            } else {
+                let full = cache.measure_entries.len() == CACHE_SIZE;
+                let had = cache.get(&input(width)).is_some();
+                reference.get(&input(width));
+                cache.store(&input(width), output(width + step as f32));
+                reference.store(&input(width), output(width + step as f32));
+                evictions += usize::from(full && !had);
+            }
+            let filled: Vec<_> = reference.entries.iter().flatten().copied().collect();
+            assert_eq!(filled.as_slice(), cache.measure_entries.as_slice(), "entries at step {step}");
+            assert_eq!(reference.entries.iter().position(Option::is_none).unwrap_or(CACHE_SIZE), filled.len());
+            assert_eq!(cache.recently_used_entries, reference.recently_used, "used bits at step {step}");
+            assert_eq!(cache.next_measure_entry, reference.next, "cursor at step {step}");
+        }
+        // The run exercised both answers and the eviction path, not only an empty cache.
+        assert!(hits > 1000 && evictions > 100, "hits {hits}, evictions {evictions}");
     }
 }
