@@ -18,9 +18,11 @@
 //!
 //! The table holds a reference to every style a node holds and nothing else: a style leaves
 //! the table when its last node lets go of it (the node is removed, restyled or the tree
-//! cleared). So it never outgrows the styles in use, and a style held by one node only can be
-//! rewritten in place, which keeps restyling a node (an animation writes one every frame) free
-//! of allocation as it was when each node owned a box.
+//! cleared). So it never outgrows the styles in use, and a style held by one node only is
+//! rewritten in place and goes back into the table without allocating (with `std`; the table's
+//! map grows to its working size once), which keeps restyling a node (an animation writes one
+//! every frame) free of allocation as it was when each node owned a box
+//! (`tests/style_sharing_allocations.rs`).
 //!
 //! Where there is no allocator the style stays inline and nothing is shared.
 
@@ -41,16 +43,29 @@ mod shared {
     #[cfg(all(feature = "alloc", not(feature = "std")))]
     use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
     #[cfg(feature = "std")]
-    use std::{collections::BTreeMap, rc::Rc, vec::Vec};
+    use std::{collections::HashMap, hash::BuildHasherDefault, rc::Rc, vec::Vec};
+
+    /// The table's map from [`style_hash`] to the styles of that hash. With `std` a hash map,
+    /// whose removals and insertions never allocate once it has room (it rehashes in place);
+    /// with `alloc` only a B-tree, which may split or merge a node as keys come and go.
+    #[cfg(feature = "std")]
+    type Buckets = HashMap<u64, Bucket, BuildHasherDefault<FxHasher>>;
+    #[cfg(all(feature = "alloc", not(feature = "std")))]
+    type Buckets = BTreeMap<u64, Bucket>;
 
     /// A node's style: shared with every other node of its tree whose style is equal, or absent
     /// when it is [`Style::DEFAULT`]
-    ///
-    /// It is cloned only with the tree it belongs to, which then gives the copy's nodes styles
-    /// of their own ([`StyleTable::adopt`]): a reference held anywhere else would keep a style
-    /// alive past the table's count of who holds it.
-    #[derive(Debug, Clone, PartialEq)]
+    #[derive(Debug, PartialEq)]
     pub(crate) struct StoredStyle(Option<Rc<Style>>);
+
+    /// A clone holds a copy of the style of its own, outside any table: a reference shared with
+    /// the original would keep the style alive past its table's count of who holds it. The tree
+    /// a clone belongs to then shares it through its table ([`StyleTable::adopt`]).
+    impl Clone for StoredStyle {
+        fn clone(&self) -> Self {
+            Self(self.0.as_ref().map(|style| Rc::new(Style::clone(style))))
+        }
+    }
 
     impl StoredStyle {
         /// Hold `style`, shared with an equal one already in `table`; nothing for the default
@@ -107,28 +122,84 @@ mod shared {
         }
     }
 
+    /// The styles of one hash. Nearly always one, held inline; several when styles differ only
+    /// in fields [`style_hash`] leaves out, or when a style is not equal to itself (a NaN
+    /// `f32`), which is never matched and so may be held several times.
+    #[derive(Debug)]
+    enum Bucket {
+        /// The one style of this hash
+        One(Rc<Style>),
+        /// Several (never fewer than one: an emptied bucket leaves the map). It does not go
+        /// back to [`Bucket::One`] as styles leave, so a style rewritten in place goes back
+        /// into the room it left without allocating.
+        Many(Vec<Rc<Style>>),
+    }
+
+    impl Bucket {
+        /// A style of this bucket equal to `style`
+        fn find(&self, style: &Style) -> Option<&Rc<Style>> {
+            match self {
+                Bucket::One(held) => (**held == *style).then_some(held),
+                Bucket::Many(held) => held.iter().find(|held| ***held == *style),
+            }
+        }
+
+        /// Add `style`
+        fn push(&mut self, style: Rc<Style>) {
+            match self {
+                Bucket::One(_) => {
+                    let Bucket::One(first) = core::mem::replace(self, Bucket::Many(Vec::new())) else {
+                        unreachable!("matched as one")
+                    };
+                    *self = Bucket::Many(Vec::from([first, style]));
+                }
+                Bucket::Many(held) => held.push(style),
+            }
+        }
+
+        /// Take out `style` (this very allocation): `None` when it is not here, else whether
+        /// the bucket is now empty
+        fn remove(&mut self, style: &Rc<Style>) -> Option<bool> {
+            match self {
+                Bucket::One(held) => Rc::ptr_eq(held, style).then_some(true),
+                Bucket::Many(held) => {
+                    let at = held.iter().position(|held| Rc::ptr_eq(held, style))?;
+                    held.swap_remove(at);
+                    Some(held.is_empty())
+                }
+            }
+        }
+
+        /// How many styles it holds
+        #[cfg(test)]
+        fn len(&self) -> usize {
+            match self {
+                Bucket::One(_) => 1,
+                Bucket::Many(held) => held.len(),
+            }
+        }
+    }
+
     /// The styles a tree's nodes hold, each once, found by a hash of the style
     ///
-    /// A bucket is a list, not one style, because the hash covers only some fields (see
-    /// [`style_hash`]) and a style that is not equal to itself (a NaN `f32`) is never matched
-    /// and so may be held several times. A style is found for sharing by `==` and removed by
-    /// pointer, which needs neither `Eq` nor a hash of every field.
+    /// A style is found for sharing by `==` and removed by pointer, which needs neither `Eq`
+    /// nor a hash of every field.
     #[derive(Debug, Default)]
     pub(crate) struct StyleTable {
         /// Every style a node of the tree holds, by [`style_hash`]
-        buckets: BTreeMap<u64, Vec<Rc<Style>>>,
+        buckets: Buckets,
     }
 
     impl StyleTable {
         /// An empty table
-        pub(crate) const fn new() -> Self {
-            Self { buckets: BTreeMap::new() }
+        pub(crate) fn new() -> Self {
+            Self::default()
         }
 
         /// The styles held (counting each shared one once)
         #[cfg(test)]
         pub(crate) fn len(&self) -> usize {
-            self.buckets.values().map(Vec::len).sum()
+            self.buckets.values().map(Bucket::len).sum()
         }
 
         /// Forget every style, as the tree drops all its nodes
@@ -147,7 +218,7 @@ mod shared {
                 return None;
             }
             let hash = style_hash(&style);
-            if let Some(equal) = self.buckets.get(&hash).and_then(|bucket| bucket.iter().find(|s| ***s == style)) {
+            if let Some(equal) = self.buckets.get(&hash).and_then(|bucket| bucket.find(&style)) {
                 let equal = Rc::clone(equal);
                 if let Some(old) = old {
                     self.release(old);
@@ -166,7 +237,12 @@ mod shared {
                 }
                 None => Rc::new(style),
             };
-            self.buckets.entry(hash).or_default().push(Rc::clone(&held));
+            match self.buckets.get_mut(&hash) {
+                Some(bucket) => bucket.push(Rc::clone(&held)),
+                None => {
+                    self.buckets.insert(hash, Bucket::One(Rc::clone(&held)));
+                }
+            }
             Some(held)
         }
 
@@ -181,19 +257,23 @@ mod shared {
         fn remove(&mut self, style: &Rc<Style>) -> bool {
             let hash = style_hash(style);
             let Some(bucket) = self.buckets.get_mut(&hash) else { return false };
-            let Some(at) = bucket.iter().position(|s| Rc::ptr_eq(s, style)) else { return false };
-            bucket.swap_remove(at);
-            if bucket.is_empty() {
-                self.buckets.remove(&hash);
+            match bucket.remove(style) {
+                None => false,
+                Some(emptied) => {
+                    if emptied {
+                        self.buckets.remove(&hash);
+                    }
+                    true
+                }
             }
-            true
         }
 
-        /// The style for a node of a copy of the tree, whose table this is: `stored` held a
-        /// style of the original tree, and the copy gets its own, shared within the copy
+        /// Share the style of a node of a copy of the tree, whose table this is. `stored` is the
+        /// copy's clone, which holds a style outside any table (see [`StoredStyle`]'s `Clone`).
         pub(crate) fn adopt(&mut self, stored: &mut StoredStyle) {
             if let Some(style) = stored.0.take() {
-                stored.0 = self.intern(None, Style::clone(&style));
+                let style = Rc::try_unwrap(style).unwrap_or_else(|shared| Style::clone(&shared));
+                stored.0 = self.intern(None, style);
             }
         }
     }
@@ -232,6 +312,7 @@ mod shared {
 
     /// The Fx hash (rustc's): a rotate, xor and multiply a word. The table is the tree's own and
     /// its keys come from styles, not from anyone choosing collisions.
+    #[derive(Default)]
     struct FxHasher(u64);
 
     impl Hasher for FxHasher {
@@ -302,7 +383,7 @@ mod inline {
         /// Forget every style (there are none)
         pub(crate) fn clear(&mut self) {}
 
-        /// Nothing to adopt: the copied style is the copy's own
+        /// Nothing to share: the copied style is the copy's own
         pub(crate) fn adopt(&mut self, _stored: &mut StoredStyle) {}
     }
 }

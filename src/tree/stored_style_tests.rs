@@ -192,3 +192,15 @@ fn a_copy_of_a_tree_holds_styles_of_its_own() {
     assert_eq!(*copy.style(b).unwrap(), sized(10.0));
     assert_eq!(*copy.style(a).unwrap(), sized(20.0));
 }
+
+#[test]
+fn a_cloned_style_is_a_copy_outside_the_table() {
+    let mut table = StyleTable::new();
+    let a = StoredStyle::new(sized(10.0), &mut table);
+    let copy = a.clone();
+    assert_eq!(copy, a);
+    assert!(!copy.shares_with(&a), "a clone shares nothing, so the table's count stays true");
+    drop(copy);
+    a.release(&mut table);
+    assert_eq!(table.len(), 0);
+}
