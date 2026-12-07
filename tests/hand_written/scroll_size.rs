@@ -33,7 +33,7 @@ fn scroller_with_padding(display: Display, border: Rect<LengthPercentage>, paddi
         .unwrap();
 
     tree.compute_layout(node, Size::MAX_CONTENT).unwrap();
-    *tree.layout(node).unwrap()
+    tree.layout(node).unwrap()
 }
 
 fn scroller(display: Display, border: Rect<LengthPercentage>) -> Layout {
@@ -154,7 +154,7 @@ fn measured_leaf(overflow: Overflow, padding: Rect<LengthPercentage>) -> Layout 
         .unwrap();
 
     tree.compute_layout_with_measure(node, Size::MAX_CONTENT, test_measure_function).unwrap();
-    *tree.layout(node).unwrap()
+    tree.layout(node).unwrap()
 }
 
 #[test]

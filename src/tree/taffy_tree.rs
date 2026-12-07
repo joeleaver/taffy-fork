@@ -8,18 +8,19 @@ use slotmap::{DefaultKey, SlotMap};
 use super::stored_style::{StoredStyle, StyleTable};
 #[cfg(feature = "block_layout")]
 use crate::block::BlockContext;
-use crate::geometry::Size;
+use crate::geometry::{Point, Size};
 use crate::style::{AvailableSpace, Display, Style};
 use crate::sys::DefaultCheapStr;
 use crate::tree::{
-    Cache, ClearState, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, PrintTree, RoundTree, RunMode,
+    Cache, ClearState, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, PrintTree, RunMode,
     TraversePartialTree, TraverseTree,
 };
 use crate::util::debug::{debug_log, debug_log_node};
 use crate::util::sys::{new_vec_with_capacity, ChildrenVec, Vec};
 
 use crate::compute::{
-    compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_root_layout, round_layout,
+    compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_root_layout, rounded_layout,
+    rounding_origin,
 };
 use crate::CacheTree;
 
@@ -104,9 +105,11 @@ struct NodeData {
     /// layout to avoid errors from rounding already-rounded values. See <https://github.com/DioxusLabs/taffy/issues/501>.
     pub(crate) unrounded_layout: Layout,
 
-    /// The final results of the layout computation.
-    /// These may be rounded or unrounded depending on what the `use_rounding` config setting is set to.
-    pub(crate) final_layout: Layout,
+    /// RINCH: the parent's rounding origin ([`crate::compute::rounding_origin`]) as the last rounding left it:
+    /// with the unrounded layout, all the rounded layout is a function of ([`crate::compute::rounded_layout`]).
+    /// Kept in place of that rounded layout, which [`TaffyTree::layout`] computes from the two when it is read:
+    /// two floats where the layout is a whole [`Layout`].
+    pub(crate) parent_rounding_origin: Point<f32>,
 
     /// Whether the node has context data associated with it or not
     pub(crate) has_context: bool,
@@ -127,7 +130,7 @@ impl NodeData {
             style: StoredStyle::new(style, styles),
             cache: Cache::new(),
             unrounded_layout: Layout::new(),
-            final_layout: Layout::new(),
+            parent_rounding_origin: Point::ZERO,
             has_context: false,
             #[cfg(feature = "detailed_layout_info")]
             detailed_layout_info: DetailedLayoutInfo::None,
@@ -286,11 +289,7 @@ impl<NodeContext> PrintTree for TaffyTree<NodeContext> {
 
     #[inline(always)]
     fn get_final_layout(&self, node_id: NodeId) -> Layout {
-        if self.config.use_rounding {
-            self.nodes[node_id.into()].final_layout
-        } else {
-            self.nodes[node_id.into()].unrounded_layout
-        }
+        self.final_layout(node_id)
     }
 }
 
@@ -663,22 +662,6 @@ where
     }
 }
 
-// RoundTree impl for TaffyView
-impl<NodeContext, MeasureFunction> RoundTree for TaffyView<'_, NodeContext, MeasureFunction>
-where
-    MeasureFunction: ViewMeasure<NodeContext>,
-{
-    #[inline(always)]
-    fn get_unrounded_layout(&self, node: NodeId) -> Layout {
-        self.taffy.nodes[node.into()].unrounded_layout
-    }
-
-    #[inline(always)]
-    fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        self.taffy.nodes[node_id.into()].final_layout = *layout;
-    }
-}
-
 #[allow(clippy::iter_cloned_collect)] // due to no-std support, we need to use `iter_cloned` instead of `collect`
 impl<NodeContext> TaffyTree<NodeContext> {
     /// Creates a new [`TaffyTree`]
@@ -1009,12 +992,45 @@ impl<NodeContext> TaffyTree<NodeContext> {
     }
 
     /// Return this node layout relative to its parent
+    ///
+    /// RINCH: by value, not by reference. With rounding on (the default) the rounded layout is not stored: it is
+    /// computed here from the unrounded layout and the parent's rounding origin the last compute left
+    /// ([`crate::compute::rounded_layout`]), which gives exactly the layout [`crate::compute::round_layout`] would have stored.
     #[inline]
-    pub fn layout(&self, node: NodeId) -> TaffyResult<&Layout> {
+    pub fn layout(&self, node: NodeId) -> TaffyResult<Layout> {
+        Ok(self.final_layout(node))
+    }
+
+    /// The layout [`Self::layout`] returns: rounded or unrounded as `use_rounding` says
+    #[inline]
+    fn final_layout(&self, node: NodeId) -> Layout {
+        let data = &self.nodes[node.into()];
         if self.config.use_rounding {
-            Ok(&self.nodes[node.into()].final_layout)
+            rounded_layout(&data.unrounded_layout, data.parent_rounding_origin)
         } else {
-            Ok(&self.nodes[node.into()].unrounded_layout)
+            data.unrounded_layout
+        }
+    }
+
+    /// RINCH: what [`crate::compute::round_layout`] does for the subtree under `node_id`, keeping each node's parent rounding
+    /// origin rather than its rounded layout (see [`NodeData::parent_rounding_origin`]): the same walk, over the
+    /// same children, from the same [`Point::ZERO`] at `node_id`.
+    fn record_rounding_origins(&mut self, node_id: NodeId) {
+        return record(&mut self.nodes, &self.children, node_id, Point::ZERO);
+
+        /// Recursive, as `round_layout` is: no allocation for a walk every compute ends with
+        fn record(
+            nodes: &mut SlotMap<DefaultKey, NodeData>,
+            children: &SlotMap<DefaultKey, ChildrenVec<NodeId>>,
+            node_id: NodeId,
+            parent_origin: Point<f32>,
+        ) {
+            let data = &mut nodes[node_id.into()];
+            data.parent_rounding_origin = parent_origin;
+            let origin = rounding_origin(parent_origin, &data.unrounded_layout);
+            for &child in &children[node_id.into()] {
+                record(nodes, children, child, origin);
+            }
         }
     }
 
@@ -1076,11 +1092,10 @@ impl<NodeContext> TaffyTree<NodeContext> {
     where
         MeasureFunction: FnMut(LayoutInput, NodeId, Option<&mut NodeContext>, &Style) -> LayoutOutput,
     {
-        let use_rounding = self.config.use_rounding;
         let mut taffy_view = TaffyView { taffy: self, measure_function: PlainMeasure(measure_function) };
         compute_root_layout(&mut taffy_view, node_id, available_space);
-        if use_rounding {
-            round_layout(&mut taffy_view, node_id);
+        if self.config.use_rounding {
+            self.record_rounding_origins(node_id);
         }
         Ok(())
     }
@@ -1113,11 +1128,10 @@ impl<NodeContext> TaffyTree<NodeContext> {
             FnMut(LayoutInput, NodeId, Option<&mut NodeContext>, &Style, Option<&mut BlockContext<'_>>) -> LayoutOutput,
         PlacesFloats: Fn(NodeId, Option<&NodeContext>) -> bool,
     {
-        let use_rounding = self.config.use_rounding;
         let mut taffy_view = TaffyView { taffy: self, measure_function: BlockMeasure(measure_function, places_floats) };
         compute_root_layout(&mut taffy_view, node_id, available_space);
-        if use_rounding {
-            round_layout(&mut taffy_view, node_id);
+        if self.config.use_rounding {
+            self.record_rounding_origins(node_id);
         }
         Ok(())
     }
@@ -1246,13 +1260,19 @@ mod tests {
         assert!(taffy.child_count(node) == 0);
     }
 
-    /// RINCH: what a node costs in the tree's slotmap. It was 1,432 bytes: a 592-byte `Style`
-    /// and a 648-byte `Cache` inline, both now out of line until they hold something (see
-    /// `StoredStyle` and `Cache::measure_entries`). The two `Layout`s (92 bytes each) remain.
-    #[cfg(all(feature = "std", not(feature = "detailed_layout_info")))]
+    /// RINCH: what a node costs in the tree's slotmap, with the default features. It was 1,432
+    /// bytes (without `detailed_layout_info`): a 592-byte `Style` and a 648-byte `Cache` inline,
+    /// both now out of line until they hold something (see `StoredStyle` and
+    /// `Cache::measure_entries`). That left 352 bytes, two `Layout`s of 92 among them; the rounded
+    /// one is now computed when it is read, from the 8-byte `parent_rounding_origin`, so 264.
+    ///
+    /// Pinned with the default features because those are the only ones it can be compiled with:
+    /// the dev-dependency `taffy_test_helpers` asks for them, and features unify, so a gate that
+    /// leaves out `detailed_layout_info` (as this one did) never ran.
+    #[cfg(all(feature = "std", feature = "content_size", feature = "detailed_layout_info"))]
     #[test]
     fn a_node_is_small_until_it_holds_a_style_or_measurements() {
-        assert_eq!(core::mem::size_of::<NodeData>(), 344);
+        assert_eq!(core::mem::size_of::<NodeData>(), 264);
         assert_eq!(core::mem::size_of::<Cache>(), 144);
     }
 

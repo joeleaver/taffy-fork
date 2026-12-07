@@ -46,7 +46,7 @@ fn container_with_absolute_child(
         .unwrap();
 
     tree.compute_layout(node, Size::MAX_CONTENT).unwrap();
-    *tree.layout(node).unwrap()
+    tree.layout(node).unwrap()
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn nested_overflow_layout(display: Display, child_overflow: Point<Overflow>) -> 
         .unwrap();
 
     tree.compute_layout(node, Size::MAX_CONTENT).unwrap();
-    *tree.layout(node).unwrap()
+    tree.layout(node).unwrap()
 }
 
 #[test]
