@@ -50,6 +50,7 @@ mod shared {
     /// with `alloc` only a B-tree, which may split or merge a node as keys come and go.
     #[cfg(feature = "std")]
     type Buckets = HashMap<u64, Bucket, BuildHasherDefault<FxHasher>>;
+    /// The table's map without `std`: a B-tree (see the `std` alias above)
     #[cfg(all(feature = "alloc", not(feature = "std")))]
     type Buckets = BTreeMap<u64, Bucket>;
 
