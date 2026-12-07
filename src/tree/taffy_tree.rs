@@ -5,7 +5,7 @@ use slotmap::SecondaryMap;
 use slotmap::SparseSecondaryMap as SecondaryMap;
 use slotmap::{DefaultKey, SlotMap};
 
-use super::stored_style::StoredStyle;
+use super::stored_style::{StoredStyle, StyleTable};
 #[cfg(feature = "block_layout")]
 use crate::block::BlockContext;
 use crate::geometry::Size;
@@ -96,8 +96,8 @@ impl Default for TaffyConfig {
 struct NodeData {
     /// The layout strategy used by this node
     ///
-    /// RINCH: boxed, and absent for the default style (see [`StoredStyle`]), where it was a
-    /// 592-byte `Style` inline in every slot.
+    /// RINCH: shared with the tree's other nodes of an equal style, and absent for the default
+    /// style (see [`StoredStyle`]), where it was a 592-byte `Style` inline in every slot.
     pub(crate) style: StoredStyle,
 
     /// The always unrounded results of the layout computation. We must store this separately from the rounded
@@ -120,11 +120,11 @@ struct NodeData {
 }
 
 impl NodeData {
-    /// Create the data for a new node
+    /// Create the data for a new node, its style held in (or shared through) `styles`
     #[must_use]
-    pub fn new(style: Style) -> Self {
+    fn new(style: Style, styles: &mut StyleTable) -> Self {
         Self {
-            style: StoredStyle::new(style),
+            style: StoredStyle::new(style, styles),
             cache: Cache::new(),
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
@@ -147,7 +147,7 @@ impl NodeData {
 /// An entire tree of UI nodes. The entry point to Taffy's high-level API.
 ///
 /// Allows you to build a tree of UI nodes, run Taffy's layout algorithms over that tree, and then access the resultant layout.]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct TaffyTree<NodeContext = ()> {
     /// The [`NodeData`] for each node stored in this tree
     nodes: SlotMap<DefaultKey, NodeData>,
@@ -171,6 +171,31 @@ pub struct TaffyTree<NodeContext = ()> {
     /// RINCH: [`Style::DEFAULT`], which every node without a style of its own reads (see
     /// [`StoredStyle`]); one per tree, as a `static` cannot hold a `Style`
     default_style: Style,
+
+    /// RINCH: the styles the nodes hold, each once, so nodes of equal styles share one (see
+    /// [`StoredStyle`])
+    styles: StyleTable,
+}
+
+/// RINCH: a copy holds its own styles, shared among its own nodes: a style shared with the
+/// original would be counted by neither tree's table (see [`StoredStyle`]).
+impl<NodeContext: Clone> Clone for TaffyTree<NodeContext> {
+    fn clone(&self) -> Self {
+        let mut styles = StyleTable::new();
+        let mut nodes = self.nodes.clone();
+        for (_, node) in nodes.iter_mut() {
+            styles.adopt(&mut node.style);
+        }
+        TaffyTree {
+            nodes,
+            node_context_data: self.node_context_data.clone(),
+            children: self.children.clone(),
+            parents: self.parents.clone(),
+            config: self.config,
+            default_style: Style::DEFAULT,
+            styles,
+        }
+    }
 }
 
 impl Default for TaffyTree {
@@ -676,6 +701,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
             node_context_data: SecondaryMap::with_capacity(capacity),
             config: TaffyConfig::default(),
             default_style: Style::DEFAULT,
+            styles: StyleTable::new(),
         }
     }
 
@@ -691,7 +717,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
 
     /// Creates and adds a new unattached leaf node to the tree, and returns the node of the new node
     pub fn new_leaf(&mut self, layout: Style) -> TaffyResult<NodeId> {
-        let id = self.nodes.insert(NodeData::new(layout));
+        let id = self.nodes.insert(NodeData::new(layout, &mut self.styles));
         let _ = self.children.insert(new_vec_with_capacity(0));
         let _ = self.parents.insert(None);
 
@@ -702,7 +728,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     ///
     /// Creates and adds a new leaf node with a supplied context
     pub fn new_leaf_with_context(&mut self, layout: Style, context: NodeContext) -> TaffyResult<NodeId> {
-        let mut data = NodeData::new(layout);
+        let mut data = NodeData::new(layout, &mut self.styles);
         data.has_context = true;
 
         let id = self.nodes.insert(data);
@@ -716,7 +742,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
 
     /// Creates and adds a new node, which may have any number of `children`
     pub fn new_with_children(&mut self, layout: Style, children: &[NodeId]) -> TaffyResult<NodeId> {
-        let id = NodeId::from(self.nodes.insert(NodeData::new(layout)));
+        let id = NodeId::from(self.nodes.insert(NodeData::new(layout, &mut self.styles)));
 
         for child in children {
             self.parents[(*child).into()] = Some(id);
@@ -731,6 +757,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Drops all nodes in the tree
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.styles.clear();
         self.children.clear();
         self.parents.clear();
     }
@@ -756,7 +783,9 @@ impl<NodeContext> TaffyTree<NodeContext> {
 
         let _ = self.children.remove(key);
         let _ = self.parents.remove(key);
-        let _ = self.nodes.remove(key);
+        if let Some(data) = self.nodes.remove(key) {
+            data.style.release(&mut self.styles);
+        }
 
         Ok(node)
     }
@@ -956,7 +985,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Sets the [`Style`] of the provided `node`
     #[inline]
     pub fn set_style(&mut self, node: NodeId, style: Style) -> TaffyResult<()> {
-        self.nodes[node.into()].style.set(style);
+        self.nodes[node.into()].style.set(style, &mut self.styles);
         self.mark_dirty(node)?;
         Ok(())
     }
@@ -965,6 +994,18 @@ impl<NodeContext> TaffyTree<NodeContext> {
     #[inline]
     pub fn style(&self, node: NodeId) -> TaffyResult<&Style> {
         Ok(self.nodes[node.into()].style.get(&self.default_style))
+    }
+
+    /// RINCH: how many styles the tree holds, each shared one counted once
+    #[cfg(all(test, any(feature = "std", feature = "alloc")))]
+    pub(crate) fn styles_held(&self) -> usize {
+        self.styles.len()
+    }
+
+    /// RINCH: whether two nodes hold the very same style allocation
+    #[cfg(all(test, any(feature = "std", feature = "alloc")))]
+    pub(crate) fn share_style(&self, a: NodeId, b: NodeId) -> bool {
+        self.nodes[a.into()].style.shares_with(&self.nodes[b.into()].style)
     }
 
     /// Return this node layout relative to its parent

@@ -110,6 +110,13 @@ mod inner {
             f32_from_bits((self.tagged_ptr as usize >> 32) as u32)
         }
 
+        /// RINCH: the tagged pointer's bits, equal exactly when two values are equal (for
+        /// hashing a style, `tree::stored_style`)
+        #[inline(always)]
+        pub(super) fn raw_bits(self) -> u64 {
+            self.tagged_ptr as usize as u64
+        }
+
         /// Get the serialized value.
         #[inline(always)]
         #[cfg(feature = "serde")]
@@ -186,6 +193,13 @@ mod inner {
             f32_from_bits(self.ptr as u32)
         }
 
+        /// RINCH: the tag and pointer bits, equal exactly when two values are equal (for
+        /// hashing a style, `tree::stored_style`)
+        #[inline(always)]
+        pub(super) fn raw_bits(self) -> u64 {
+            (self.tag as u64) << 32 | (self.ptr as usize as u64)
+        }
+
         /// Get the serialized value.
         #[inline(always)]
         #[cfg(feature = "serde")]
@@ -210,6 +224,13 @@ use inner::CompactLengthInner;
 pub struct CompactLength(CompactLengthInner);
 
 impl CompactLength {
+    /// RINCH: the value's bits: equal exactly when the two lengths compare equal (the derived
+    /// `PartialEq` compares these same bits), so a hash of them agrees with `==`
+    #[inline(always)]
+    pub(crate) fn raw_bits(self) -> u64 {
+        self.0.raw_bits()
+    }
+
     /// The tag indicating a calc() value
     #[cfg(feature = "calc")]
     pub const CALC_TAG: usize = 0b000;
