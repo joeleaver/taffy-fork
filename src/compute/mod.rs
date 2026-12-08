@@ -224,59 +224,76 @@ where
 /// See <https://github.com/facebook/yoga/commit/aa5b296ac78f7a22e1aeaf4891243c6bb76488e2> for more context
 ///
 /// In order to prevent innacuracies caused by rounding already-rounded values, we read from `unrounded_layout`
-/// and write to `final_layout`.
+/// and write to `final_layout` (through [`RoundTree`]).
+///
+/// RINCH: each node's rounded layout is [`rounded_layout`] of its unrounded one and its parent's rounding
+/// origin, which is all [`TaffyTree`](crate::TaffyTree) keeps of it (see [`TaffyTree::layout`](crate::TaffyTree::layout)).
 pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
-    return round_layout_inner(tree, node_id, 0.0, 0.0);
+    return round_layout_inner(tree, node_id, Point::ZERO);
 
     /// Recursive function to apply rounding to all descendents
-    fn round_layout_inner(tree: &mut impl RoundTree, node_id: NodeId, cumulative_x: f32, cumulative_y: f32) {
+    fn round_layout_inner(tree: &mut impl RoundTree, node_id: NodeId, parent_origin: Point<f32>) {
         let unrounded_layout = tree.get_unrounded_layout(node_id);
-        let mut layout = unrounded_layout;
+        tree.set_final_layout(node_id, &rounded_layout(&unrounded_layout, parent_origin));
 
-        let (parent_x, parent_y) = (cumulative_x, cumulative_y);
-        let cumulative_x = cumulative_x + unrounded_layout.location.x;
-        let cumulative_y = cumulative_y + unrounded_layout.location.y;
-
-        // The location rounds as an absolute edge too: the rounded absolute
-        // position minus the parent's. Rounding the parent-relative offset on
-        // its own lets the error grow by up to half a pixel per level (ten
-        // levels of 13.774px insets land at 140, not round(137.74) = 138,
-        // and the box's right edge two pixels past its parent's; rinch #2437).
-        layout.location.x = round(cumulative_x) - round(parent_x);
-        layout.location.y = round(cumulative_y) - round(parent_y);
-        layout.size.width = round(cumulative_x + unrounded_layout.size.width) - round(cumulative_x);
-        layout.size.height = round(cumulative_y + unrounded_layout.size.height) - round(cumulative_y);
-        layout.scrollbar_size.width = round(unrounded_layout.scrollbar_size.width);
-        layout.scrollbar_size.height = round(unrounded_layout.scrollbar_size.height);
-        layout.border.left = round(cumulative_x + unrounded_layout.border.left) - round(cumulative_x);
-        layout.border.right = round(cumulative_x + unrounded_layout.size.width)
-            - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.border.right);
-        layout.border.top = round(cumulative_y + unrounded_layout.border.top) - round(cumulative_y);
-        layout.border.bottom = round(cumulative_y + unrounded_layout.size.height)
-            - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.border.bottom);
-        layout.padding.left = round(cumulative_x + unrounded_layout.padding.left) - round(cumulative_x);
-        layout.padding.right = round(cumulative_x + unrounded_layout.size.width)
-            - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.padding.right);
-        layout.padding.top = round(cumulative_y + unrounded_layout.padding.top) - round(cumulative_y);
-        layout.padding.bottom = round(cumulative_y + unrounded_layout.size.height)
-            - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.padding.bottom);
-
-        #[cfg(feature = "content_size")]
-        round_scrollable_overflow_rect(
-            &mut layout,
-            unrounded_layout.scrollable_overflow_rect,
-            cumulative_x,
-            cumulative_y,
-        );
-
-        tree.set_final_layout(node_id, &layout);
-
+        let origin = rounding_origin(parent_origin, &unrounded_layout);
         let child_count = tree.child_count(node_id);
         for index in 0..child_count {
             let child = tree.get_child_id(node_id, index);
-            round_layout_inner(tree, child, cumulative_x, cumulative_y);
+            round_layout_inner(tree, child, origin);
         }
     }
+}
+
+/// RINCH: a node's rounding origin: its unrounded position summed from the root rounding started at, given
+/// its parent's (`parent_origin`, [`Point::ZERO`] for that root). Rounding is done on these cumulative
+/// coordinates rather than parent-relative ones, so that no gaps open between boxes.
+#[inline(always)]
+pub fn rounding_origin(parent_origin: Point<f32>, unrounded_layout: &Layout) -> Point<f32> {
+    Point { x: parent_origin.x + unrounded_layout.location.x, y: parent_origin.y + unrounded_layout.location.y }
+}
+
+/// RINCH: the rounded layout of a node whose unrounded layout is `unrounded_layout` and whose parent's
+/// [`rounding_origin`] is `parent_origin`: what [`round_layout`] stores for it. A pure function of the two, so a
+/// tree may keep the parent's origin (two floats) in place of the rounded layout and compute the latter when it
+/// is read.
+///
+/// Every edge is rounded at its absolute position and the width of each part taken as the difference; the
+/// scrollbar size is rounded on its own, and the margin is left unrounded.
+pub fn rounded_layout(unrounded_layout: &Layout, parent_origin: Point<f32>) -> Layout {
+    let (parent_x, parent_y) = (parent_origin.x, parent_origin.y);
+    let origin = rounding_origin(parent_origin, unrounded_layout);
+    let (cumulative_x, cumulative_y) = (origin.x, origin.y);
+    let mut layout = *unrounded_layout;
+
+    // The location rounds as an absolute edge too: the rounded absolute
+    // position minus the parent's. Rounding the parent-relative offset on
+    // its own lets the error grow by up to half a pixel per level (ten
+    // levels of 13.774px insets land at 140, not round(137.74) = 138,
+    // and the box's right edge two pixels past its parent's; rinch #2437).
+    layout.location.x = round(cumulative_x) - round(parent_x);
+    layout.location.y = round(cumulative_y) - round(parent_y);
+    layout.size.width = round(cumulative_x + unrounded_layout.size.width) - round(cumulative_x);
+    layout.size.height = round(cumulative_y + unrounded_layout.size.height) - round(cumulative_y);
+    layout.scrollbar_size.width = round(unrounded_layout.scrollbar_size.width);
+    layout.scrollbar_size.height = round(unrounded_layout.scrollbar_size.height);
+    layout.border.left = round(cumulative_x + unrounded_layout.border.left) - round(cumulative_x);
+    layout.border.right = round(cumulative_x + unrounded_layout.size.width)
+        - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.border.right);
+    layout.border.top = round(cumulative_y + unrounded_layout.border.top) - round(cumulative_y);
+    layout.border.bottom = round(cumulative_y + unrounded_layout.size.height)
+        - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.border.bottom);
+    layout.padding.left = round(cumulative_x + unrounded_layout.padding.left) - round(cumulative_x);
+    layout.padding.right = round(cumulative_x + unrounded_layout.size.width)
+        - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.padding.right);
+    layout.padding.top = round(cumulative_y + unrounded_layout.padding.top) - round(cumulative_y);
+    layout.padding.bottom = round(cumulative_y + unrounded_layout.size.height)
+        - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.padding.bottom);
+
+    #[cfg(feature = "content_size")]
+    round_scrollable_overflow_rect(&mut layout, unrounded_layout.scrollable_overflow_rect, cumulative_x, cumulative_y);
+
+    return layout;
 
     #[cfg(feature = "content_size")]
     #[inline(always)]
