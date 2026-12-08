@@ -224,7 +224,7 @@ where
 /// See <https://github.com/facebook/yoga/commit/aa5b296ac78f7a22e1aeaf4891243c6bb76488e2> for more context
 ///
 /// In order to prevent innacuracies caused by rounding already-rounded values, we read from `unrounded_layout`
-/// and write to `final_layout`.
+/// and write to `final_layout` (through [`RoundTree`]).
 ///
 /// RINCH: each node's rounded layout is [`rounded_layout`] of its unrounded one and its parent's rounding
 /// origin, which is all [`TaffyTree`](crate::TaffyTree) keeps of it (see [`TaffyTree::layout`](crate::TaffyTree::layout)).

@@ -995,7 +995,10 @@ impl<NodeContext> TaffyTree<NodeContext> {
     ///
     /// RINCH: by value, not by reference. With rounding on (the default) the rounded layout is not stored: it is
     /// computed here from the unrounded layout and the parent's rounding origin the last compute left
-    /// ([`crate::compute::rounded_layout`]), which gives exactly the layout [`crate::compute::round_layout`] would have stored.
+    /// ([`crate::compute::rounded_layout`]), which gives exactly the layout [`crate::compute::round_layout`] would
+    /// have stored. One read differs from the stored layout it replaces: after a compute with rounding off,
+    /// [`Self::enable_rounding`] and no compute since, it rounds the new unrounded layout at the origin the last
+    /// rounded compute left, where the stored layout was that compute's, older than the unrounded one.
     #[inline]
     pub fn layout(&self, node: NodeId) -> TaffyResult<Layout> {
         Ok(self.final_layout(node))

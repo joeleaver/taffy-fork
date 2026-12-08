@@ -1,15 +1,79 @@
 //! RINCH: `TaffyTree` keeps no rounded layout. `TaffyTree::layout` computes it from the unrounded
 //! layout and the parent's rounding origin the last compute recorded (`taffy::rounded_layout`).
-//! These tests hold that to the layouts `taffy::round_layout` stores, the walk `TaffyTree` used to
-//! run at the end of every compute, on trees whose unrounded values are far off the pixel grid:
-//! fractional insets nested deep enough that rounding each level on its own drifts.
+//! These tests hold that to the layouts the walk `TaffyTree` used to run at the end of every
+//! compute stored (a frozen copy of it below, not `taffy::round_layout`, which now shares
+//! `rounded_layout`'s arithmetic with the code under test), on trees whose unrounded values are
+//! far off the pixel grid: fractional insets nested deep enough that rounding each level on its
+//! own drifts.
 
 use std::collections::HashMap;
 
 use taffy::prelude::*;
 use taffy::{round_layout, RoundTree, TraversePartialTree, TraverseTree};
 
-/// `round_layout`'s stored output for a `TaffyTree`'s current unrounded layouts.
+/// The layouts the stored rounding gave every node under `root`: `round_layout` and its
+/// arithmetic as they were before rounding was computed on read, copied here unchanged so a
+/// change to `taffy::rounded_layout` cannot also change the reference.
+fn frozen_round(tree: &TaffyTree<()>, root: NodeId) -> HashMap<NodeId, Layout> {
+    let mut rounded = HashMap::new();
+    inner(tree, &mut rounded, root, 0.0, 0.0);
+    return rounded;
+
+    fn round(value: f32) -> f32 {
+        value.round()
+    }
+
+    fn inner(
+        tree: &TaffyTree<()>,
+        rounded: &mut HashMap<NodeId, Layout>,
+        node_id: NodeId,
+        cumulative_x: f32,
+        cumulative_y: f32,
+    ) {
+        let unrounded_layout = *tree.unrounded_layout(node_id);
+        let mut layout = unrounded_layout;
+
+        let (parent_x, parent_y) = (cumulative_x, cumulative_y);
+        let cumulative_x = cumulative_x + unrounded_layout.location.x;
+        let cumulative_y = cumulative_y + unrounded_layout.location.y;
+
+        layout.location.x = round(cumulative_x) - round(parent_x);
+        layout.location.y = round(cumulative_y) - round(parent_y);
+        layout.size.width = round(cumulative_x + unrounded_layout.size.width) - round(cumulative_x);
+        layout.size.height = round(cumulative_y + unrounded_layout.size.height) - round(cumulative_y);
+        layout.scrollbar_size.width = round(unrounded_layout.scrollbar_size.width);
+        layout.scrollbar_size.height = round(unrounded_layout.scrollbar_size.height);
+        layout.border.left = round(cumulative_x + unrounded_layout.border.left) - round(cumulative_x);
+        layout.border.right = round(cumulative_x + unrounded_layout.size.width)
+            - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.border.right);
+        layout.border.top = round(cumulative_y + unrounded_layout.border.top) - round(cumulative_y);
+        layout.border.bottom = round(cumulative_y + unrounded_layout.size.height)
+            - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.border.bottom);
+        layout.padding.left = round(cumulative_x + unrounded_layout.padding.left) - round(cumulative_x);
+        layout.padding.right = round(cumulative_x + unrounded_layout.size.width)
+            - round(cumulative_x + unrounded_layout.size.width - unrounded_layout.padding.right);
+        layout.padding.top = round(cumulative_y + unrounded_layout.padding.top) - round(cumulative_y);
+        layout.padding.bottom = round(cumulative_y + unrounded_layout.size.height)
+            - round(cumulative_y + unrounded_layout.size.height - unrounded_layout.padding.bottom);
+
+        #[cfg(feature = "content_size")]
+        {
+            let rect = unrounded_layout.scrollable_overflow_rect;
+            layout.scrollable_overflow_rect.left = round(cumulative_x + rect.left) - round(cumulative_x);
+            layout.scrollable_overflow_rect.right = round(cumulative_x + rect.right) - round(cumulative_x);
+            layout.scrollable_overflow_rect.top = round(cumulative_y + rect.top) - round(cumulative_y);
+            layout.scrollable_overflow_rect.bottom = round(cumulative_y + rect.bottom) - round(cumulative_y);
+        }
+
+        rounded.insert(node_id, layout);
+        for child in tree.children(node_id).unwrap() {
+            inner(tree, rounded, child, cumulative_x, cumulative_y);
+        }
+    }
+}
+
+/// What `round_layout` stores through `RoundTree` for a `TaffyTree`'s current unrounded layouts:
+/// the public walk for custom trees, which must agree with the frozen one too.
 struct Reference<'t> {
     tree: &'t TaffyTree<()>,
     rounded: HashMap<NodeId, Layout>,
@@ -97,10 +161,13 @@ fn fractional_tree(taffy: &mut TaffyTree<()>, depth: usize) -> (NodeId, Vec<Node
     (inner, nodes)
 }
 
+/// Every read, and `round_layout` for custom trees, gives what the stored rounding gave
 fn assert_matches_reference(taffy: &TaffyTree<()>, root: NodeId, nodes: &[NodeId]) {
-    let reference = Reference::round(taffy, root);
+    let frozen = frozen_round(taffy, root);
+    let public = Reference::round(taffy, root);
     for &node in nodes {
-        assert_eq!(taffy.layout(node).unwrap(), reference[&node], "node {node:?}");
+        assert_eq!(taffy.layout(node).unwrap(), frozen[&node], "node {node:?}");
+        assert_eq!(public[&node], frozen[&node], "round_layout, node {node:?}");
     }
 }
 
@@ -163,10 +230,21 @@ fn a_detached_node_keeps_the_layout_it_was_last_given() {
 }
 
 #[test]
-fn a_node_never_laid_out_reads_the_empty_layout() {
+fn a_node_added_after_a_compute_reads_the_empty_layout_until_the_next() {
     let mut taffy: TaffyTree<()> = TaffyTree::new();
-    let leaf = taffy.new_leaf(Style::default()).unwrap();
+    let (root, nodes) = fractional_tree(&mut taffy, 6);
+    taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    // A slot freed by the last compute's tree and taken again starts empty, origin included.
+    taffy.remove(nodes[1]).unwrap();
+    let leaf =
+        taffy.new_leaf(Style { size: Size { width: length(5.5), height: length(2.5) }, ..Default::default() }).unwrap();
+    taffy.add_child(nodes[3], leaf).unwrap();
     assert_eq!(taffy.layout(leaf).unwrap(), Layout::new());
+    taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    assert_ne!(taffy.layout(leaf).unwrap(), Layout::new());
+    let mut nodes = nodes;
+    nodes[1] = leaf;
+    assert_matches_reference(&taffy, root, &nodes);
 }
 
 #[test]
