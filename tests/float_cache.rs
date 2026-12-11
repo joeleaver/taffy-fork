@@ -90,3 +90,60 @@ fn an_entry_from_before_a_float_came_is_not_served_after_it_goes() {
     tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
     assert_eq!(tree.layout(avoider).unwrap().location.x, 0.0);
 }
+
+/// A block whose float reaches past it, clean when its parent lays out again
+/// for another child's sake: the cache holds the block's size but not its
+/// float, so it is laid out afresh and the float is placed again. The box
+/// after it that avoids floats stays beside the float (rinch #3339).
+#[test]
+fn a_clean_block_that_places_a_float_places_it_again() {
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let f = float(&mut tree, 100.0);
+    let line = tree.new_leaf(Style { display: Display::Block, ..Default::default() }).unwrap();
+    let holder = tree.new_with_children(Style { display: Display::Block, ..Default::default() }, &[f, line]).unwrap();
+    let avoider = tree
+        .new_leaf(Style {
+            display: Display::Block,
+            overflow: Point { x: Overflow::Hidden, y: Overflow::Hidden },
+            size: Size { width: auto(), height: length(20.0) },
+            ..Default::default()
+        })
+        .unwrap();
+    let last = tree.new_leaf(Style { display: Display::Block, ..Default::default() }).unwrap();
+    let root = tree
+        .new_with_children(
+            Style {
+                display: Display::Block,
+                size: Size { width: length(400.0), height: auto() },
+                ..Default::default()
+            },
+            &[holder, avoider, last],
+        )
+        .unwrap();
+    let last_height = Cell::new(10.0f32);
+    let layout = |tree: &mut TaffyTree<()>| {
+        tree.compute_layout_with_measure(root, Size::MAX_CONTENT, |inputs, id, _, style| {
+            let h = if id == line {
+                20.0
+            } else if id == last {
+                last_height.get()
+            } else {
+                0.0
+            };
+            compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size { width: 0.0, height: h })
+        })
+        .unwrap();
+    };
+    layout(&mut tree);
+    // The float (50 tall) leaves its 20-tall holder and reaches the avoider.
+    assert_eq!(tree.layout(holder).unwrap().size.height, 20.0);
+    assert_eq!(tree.layout(avoider).unwrap().location, Point { x: 100.0, y: 20.0 });
+    assert_eq!(tree.layout(avoider).unwrap().size.width, 300.0);
+    // Only the last box changes: the holder is clean.
+    last_height.set(30.0);
+    tree.mark_dirty(last).unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.layout(last).unwrap().size.height, 30.0);
+    assert_eq!(tree.layout(avoider).unwrap().location, Point { x: 100.0, y: 20.0 });
+    assert_eq!(tree.layout(avoider).unwrap().size.width, 300.0);
+}

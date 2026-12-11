@@ -337,6 +337,12 @@ impl BlockContext<'_> {
     pub fn floated_content_height_contribution(&self) -> f32 {
         self.float_content_contribution
     }
+
+    /// RINCH: whether the block this context was handed to placed floats in it, itself or
+    /// through its descendants in the same formatting context (`Cache::places_floats`)
+    pub fn has_placed_floats(&self) -> bool {
+        self.float_content_contribution > f32::NEG_INFINITY
+    }
 }
 
 #[cfg(not(feature = "float_layout"))]
