@@ -402,13 +402,25 @@ where
             return compute_hidden_layout(self, node_id);
         }
 
+        #[cfg(feature = "block_layout")]
+        let mut block_ctx = block_ctx;
+
         // A box laid out beside floats of its block formatting context depends on where those
         // floats are, which the cache key does not say: a paragraph would be handed the lines it
-        // broke around floats that have since moved. Such a box is computed afresh each time.
+        // broke around floats that have since moved. A box that places floats in that context
+        // (`Cache::places_floats`) has an effect on it that a cached size does not carry: the
+        // floats, which the blocks after it are placed beside. Either is computed afresh each
+        // time.
         #[cfg(feature = "float_layout")]
-        if block_ctx.as_deref().is_some_and(|ctx| ctx.has_active_floats(0.0) || !ctx.pending_floats().is_empty()) {
+        if block_ctx.as_deref().is_some_and(|ctx| {
+            ctx.has_active_floats(0.0)
+                || !ctx.pending_floats().is_empty()
+                || self.taffy.nodes[node_id.into()].cache.places_floats()
+        }) {
             self.taffy.nodes[node_id.into()].cache.clear_for_uncached_compute();
-            return self.compute_child_layout_uncached(node_id, inputs, block_ctx);
+            let output = self.compute_child_layout_uncached(node_id, inputs, block_ctx.as_deref_mut());
+            self.note_places_floats(node_id, block_ctx.as_deref());
+            return output;
         }
 
         // We run the following wrapped in "compute_cached_layout", which will check the cache for an entry matching the node and inputs and:
@@ -417,13 +429,28 @@ where
         //
         // If there was no cache match and a new result needs to be computed then that result will be added to the cache
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_uncached(
+            let output = tree.compute_child_layout_uncached(
                 node_id,
                 inputs,
                 #[cfg(feature = "block_layout")]
-                block_ctx,
-            )
+                block_ctx.as_deref_mut(),
+            );
+            #[cfg(feature = "float_layout")]
+            tree.note_places_floats(node_id, block_ctx.as_deref());
+            output
         })
+    }
+
+    /// RINCH: after an uncached compute of `node_id` in `block_ctx`, record whether it placed
+    /// floats there (`Cache::places_floats`). A cache hit leaves the record alone: only a node
+    /// that placed none is answered from its cache in a block context, and the answer places
+    /// none either.
+    #[cfg(feature = "float_layout")]
+    #[inline]
+    fn note_places_floats(&mut self, node_id: NodeId, block_ctx: Option<&BlockContext<'_>>) {
+        if let Some(ctx) = block_ctx {
+            self.taffy.nodes[node_id.into()].cache.set_places_floats(ctx.has_placed_floats());
+        }
     }
 
     /// Dispatch to a layout algorithm based on the node's display style and whether the node has children or not.

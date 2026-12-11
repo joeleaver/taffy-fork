@@ -237,6 +237,9 @@ pub struct Cache {
     table_baseline_entry: Option<CacheEntry<(f32, Option<f32>)>>,
     /// Tracks if all cache entries are empty
     is_empty: bool,
+    /// RINCH: whether the node's last compute in a block formatting context placed floats in
+    /// it (#3339 in rinch): see [`Self::places_floats`]
+    places_floats: bool,
 }
 
 impl Default for Cache {
@@ -255,7 +258,28 @@ impl Cache {
             next_measure_entry: 0,
             table_baseline_entry: None,
             is_empty: true,
+            places_floats: false,
         }
+    }
+
+    /// RINCH: whether the node's last compute in a block formatting context placed floats in
+    /// that context (a block in normal flow holding a float that is not in a formatting context
+    /// of its own, or a block holding such a block). Its entries cannot stand for it there: they
+    /// hold its size but not the floats, so a node answered from them leaves its floats out and
+    /// the blocks after it are placed as if they were not there. A tree lays such a node out
+    /// afresh in a block context, as it does a node beside floats, and records the answer again
+    /// with [`Self::set_places_floats`] after each compute in one. [`Self::clear`] forgets it:
+    /// the next compute is uncached and records it again.
+    #[inline]
+    pub fn places_floats(&self) -> bool {
+        self.places_floats
+    }
+
+    /// RINCH: record whether the compute that just ran in a block formatting context placed
+    /// floats in it ([`Self::places_floats`]).
+    #[inline]
+    pub fn set_places_floats(&mut self, places_floats: bool) {
+        self.places_floats = places_floats;
     }
 
     /// RINCH: a table cell's cached baseline measure for `input`, if any
@@ -358,6 +382,7 @@ impl Cache {
 
     /// Clear all cache entries and reports clear operation outcome ([`ClearState`])
     pub fn clear(&mut self) -> ClearState {
+        self.places_floats = false;
         if self.is_empty {
             return ClearState::AlreadyEmpty;
         }
@@ -401,6 +426,21 @@ mod tests {
     use super::*;
     use crate::geometry::Line;
     use crate::tree::SizingMode;
+
+    /// RINCH: a clear forgets that the node placed floats, whether or not it held an entry
+    /// (a node laid out uncached holds none).
+    #[test]
+    fn clear_forgets_placed_floats() {
+        let mut cache = Cache::new();
+        cache.clear_for_uncached_compute();
+        cache.set_places_floats(true);
+        assert!(cache.places_floats());
+        assert!(matches!(cache.clear(), ClearState::Cleared));
+        assert!(!cache.places_floats());
+        cache.set_places_floats(true);
+        assert!(matches!(cache.clear(), ClearState::AlreadyEmpty));
+        assert!(!cache.places_floats());
+    }
 
     fn input(width: f32) -> LayoutInput {
         LayoutInput {
