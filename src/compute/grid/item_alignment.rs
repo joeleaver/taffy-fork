@@ -554,8 +554,10 @@ fn place_grid_item(
     (contribution, y, height)
 }
 
-/// Measure a grid item in both axes (its own function, so that the tree's measuring code is on
-/// the stack only while it measures)
+/// Measure a grid item in both axes. Its own function, so that in a debug build the tree's
+/// measuring code is on the stack only while it measures. RINCH (rinch #3595): `#[inline]`, like
+/// [`measure_item_size`], [`lay_out_item`] and [`place_grid_item`]: a release build that inlines
+/// them lays out a level of nested grids in 56 fewer bytes of stack and fewer instructions.
 #[inline]
 fn measure_item_size_both(
     tree: &mut impl LayoutGridContainer,
