@@ -244,14 +244,17 @@ fn compute_inner(
     };
 
     // 3. Perform final item layout and return content height
-    let flow_container = match container::flow_container(tree, node_id, inputs, &mut setup, container_outer_width) {
+    // (Matched by reference: in a debug build, moving the flow container out of the result would
+    // give this frame, which is on the recursion path, a second copy of it.)
+    let flow_container = container::flow_container(tree, node_id, inputs, &mut setup, container_outer_width);
+    let flow_container = match &flow_container {
         Ok(flow_container) => flow_container,
-        Err(output) => return output,
+        Err(output) => return *output,
     };
-    let flow = in_flow::perform_final_layout_on_in_flow_children(tree, &mut setup.items, &flow_container, block_ctx);
+    let flow = in_flow::perform_final_layout_on_in_flow_children(tree, &mut setup.items, flow_container, block_ctx);
     #[cfg_attr(not(feature = "content_size"), allow(unused_mut, unused_variables))]
     let (mut output, inflow_overflow_rect) =
-        container::inner_output(tree, inputs.parent_size, &mut setup, &flow_container, flow, block_ctx);
+        container::inner_output(tree, inputs.parent_size, &mut setup, flow_container, flow, block_ctx);
 
     // Short-circuit if computing size.
     //

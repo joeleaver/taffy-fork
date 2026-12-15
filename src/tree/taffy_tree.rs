@@ -386,9 +386,13 @@ impl<NodeContext, MeasureFunction> TaffyView<'_, NodeContext, MeasureFunction>
 where
     MeasureFunction: ViewMeasure<NodeContext>,
 {
-    #[inline(always)]
     /// Unified implementation that both `LayoutPartialTree::compute_child_layout`
     /// and `LayoutBlockContainer::compute_block_child_layout` delegate to.
+    ///
+    /// RINCH (#3177): `#[inline]`, not `#[inline(always)]`: always inlined, its cache lookup (and
+    /// `compute_cached_layout`'s) was a part of the frame of every algorithm function that lays out
+    /// or measures a child, on the recursion path, in a debug build.
+    #[inline]
     fn compute_child_layout(
         &mut self,
         node_id: NodeId,
