@@ -37,8 +37,11 @@
 //!   and a helper becomes `#[inline]` only once its release frame is.
 //! - A helper is `#[inline(never)]` when a release build would otherwise fold large locals into
 //!   a spine's frame: [`compute_block_layout`]'s content-based width and hidden children (1,088
-//!   bytes a level in `compute_inner` when inlined, 560 without), and the helpers that run once
-//!   per container.
+//!   bytes a level in `compute_inner` when inlined, 560 without), its in-flow children's final
+//!   layout (inlined, it puts its frame on the path of absolutely positioned and floated children
+//!   too; rinch #3595), and the helpers that run once per container. Whether the optimizer inlines
+//!   a helper with no attribute can change with an unrelated move between modules, so a helper
+//!   whose inlining matters to the stack says so.
 //!
 //! rinch measures the bytes per level of both builds (its `docs/internals/paint-and-damage.md`,
 //! "Stack depth of layout and paint"); a change to these attributes is measured there.

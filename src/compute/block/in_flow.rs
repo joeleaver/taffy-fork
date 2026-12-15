@@ -110,6 +110,14 @@ pub(super) struct FlowOutput {
 }
 
 /// Compute each child's final size and position
+///
+/// RINCH (rinch #3595): `#[inline(never)]` because it is on the recursion path of in-flow
+/// children but not of absolutely positioned or floated ones. Left to the optimizer, whether a
+/// release build inlines it into `compute_inner` depended on how the crate's code fell into
+/// codegen units: splitting `flexbox.rs` into modules was enough to inline it, which grew
+/// `compute_inner`'s frame from 496 to 1,384 bytes and every level of nested absolutely
+/// positioned boxes from 1,584 to 2,480 bytes (floats 2,320 to 2,527).
+#[inline(never)]
 pub(super) fn perform_final_layout_on_in_flow_children(
     tree: &mut impl LayoutBlockContainer,
     items: &mut [BlockItem],
