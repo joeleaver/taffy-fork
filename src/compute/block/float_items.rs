@@ -3,6 +3,9 @@
 //!
 //! RINCH (#3177): split out of the in-flow loop (`in_flow`) so that a float's layout is a thin
 //! spine over helpers that return before and run after its recursive call.
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 use super::in_flow::{item_margins, item_scrollbar_size, FlowContainer, FlowState};
 use super::{resolve_stretch_height, BlockContext, BlockItem, PendingFloat};
 #[cfg(feature = "content_size")]
@@ -193,7 +196,7 @@ fn place_float_item(
 
 /// Hand the floats waiting for their leaf to the sub-context of the child after them, and
 /// return them, for [`absorb_child_floats`] to place once the child is laid out
-#[inline(never)]
+#[inline]
 pub(super) fn hand_waiting_floats(
     child_block_ctx: &mut BlockContext<'_>,
     s: &mut FlowState,
@@ -216,7 +219,7 @@ pub(super) struct ChildFloats {
 
 impl ChildFloats {
     /// Read what `child_block_ctx` says about floats
-    #[inline(never)]
+    #[inline]
     pub(super) fn read(child_block_ctx: &BlockContext<'_>) -> Self {
         Self {
             placed: child_block_ctx.pending_floats.iter().map(|float| float.placed).collect(),
@@ -228,7 +231,7 @@ impl ChildFloats {
 
 /// Take a laid-out child's floats into its container's block context: their height, the floats
 /// adjoining the child's top strut, and the positions of the floats handed to it
-#[inline(never)]
+#[inline]
 pub(super) fn absorb_child_floats(
     child: ChildFloats,
     handed: Vec<(usize, PendingFloat, Rect<f32>, f32, bool)>,

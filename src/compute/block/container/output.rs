@@ -211,6 +211,10 @@ pub(in crate::compute::block) fn scrollable_overflow(
 }
 
 /// 5. Perform hidden layout on hidden children
+///
+/// RINCH (rinch #3566): out of line, so that a release build does not fold it into
+/// `compute_inner`'s frame (as `intrinsic::determine_content_based_container_width`).
+#[inline(never)]
 pub(in crate::compute::block) fn perform_hidden_layout_on_hidden_children(
     tree: &mut impl LayoutBlockContainer,
     node_id: NodeId,

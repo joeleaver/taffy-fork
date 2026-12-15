@@ -5,6 +5,9 @@
 //! containers. Each is a thin spine that keeps only what is live across an item's layout; the
 //! rest is in helpers that return before it (in a debug build every local of a function has its
 //! own stack slot).
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 use super::{horizontal_cross_less_margins, item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
 use crate::style::AvailableSpace;
@@ -76,7 +79,7 @@ pub(super) fn determine_hypothetical_cross_size(
 }
 
 /// The sizes and available space `child`'s hypothetical cross size is found from.
-#[inline(never)]
+#[inline]
 fn hypothetical_cross_inputs(
     constants: &AlgoConstants,
     available_space: Size<AvailableSpace>,
@@ -144,7 +147,7 @@ fn hypothetical_cross_inputs(
 }
 
 /// The inputs `child` is measured with when it has no cross size of its own
-#[inline(never)]
+#[inline]
 fn hypothetical_cross_layout_input(
     constants: &AlgoConstants,
     child: &FlexItem,
@@ -171,7 +174,7 @@ fn hypothetical_cross_layout_input(
 }
 
 /// `child`'s inner hypothetical cross size from the cross size it `measured`
-#[inline(never)]
+#[inline]
 fn measured_hypothetical_cross(
     constants: &AlgoConstants,
     child: &FlexItem,
@@ -257,7 +260,7 @@ pub(super) fn calculate_children_base_lines(
 }
 
 /// Whether more than one of `line`'s items participates in baseline alignment
-#[inline(never)]
+#[inline]
 fn line_has_baseline_alignment(line: &FlexLine, constants: &AlgoConstants) -> bool {
     let line_baseline_child_count =
         line.items.iter().filter(|child| child.participates_in_baseline_alignment(constants.dir)).count();
@@ -265,7 +268,7 @@ fn line_has_baseline_alignment(line: &FlexLine, constants: &AlgoConstants) -> bo
 }
 
 /// The inputs an item is laid out with to find its baseline
-#[inline(never)]
+#[inline]
 fn baseline_layout_input(
     constants: &AlgoConstants,
     child: &FlexItem,
@@ -308,7 +311,7 @@ fn baseline_layout_input(
 }
 
 /// Sets `child`'s baseline from its layout output
-#[inline(never)]
+#[inline]
 fn set_item_baseline(child: &mut FlexItem, measured_size_and_baselines: &LayoutOutput) {
     let baseline = measured_size_and_baselines.baselines.first;
     let height = measured_size_and_baselines.size.height;

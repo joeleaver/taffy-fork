@@ -24,6 +24,11 @@ use crate::LayoutBlockContainer;
 use crate::RequestedAxis;
 
 /// Compute the content-based width in the case that the width of the container is not known
+///
+/// RINCH (rinch #3566): out of line, as its loop's locals are large, and a release build inlined
+/// it into `compute_inner`, whose frame is on the recursion path of every nested block
+/// (`compute_inner` held 1,088 bytes a level with it and 560 without).
+#[inline(never)]
 pub(super) fn determine_content_based_container_width(
     tree: &mut impl LayoutBlockContainer,
     items: &[BlockItem],

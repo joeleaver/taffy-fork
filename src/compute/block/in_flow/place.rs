@@ -12,7 +12,7 @@ use crate::{Direction, LayoutBlockContainer, TextAlign};
 
 /// Place an in-flow, non-floated child once laid out: its margins, clearance, position,
 /// alignment and baseline, and the margin collapsing and offsets after it
-#[inline(never)]
+#[inline]
 pub(super) fn place_in_flow_item(
     tree: &impl LayoutBlockContainer,
     item: &mut BlockItem,

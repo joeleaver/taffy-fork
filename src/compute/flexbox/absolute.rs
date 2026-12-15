@@ -5,6 +5,9 @@
 //! a thin spine that keeps only what is live across a child's layout; resolving the child's
 //! styles before it and placing it after are in helpers (in a debug build every local of a
 //! function has its own stack slot).
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 use super::AlgoConstants;
 use crate::compute::common::alignment::resolve_self_alignment_safety;
 #[cfg(feature = "content_size")]
@@ -128,7 +131,7 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
 
 /// The child at `order` with its styles resolved, if it is absolutely positioned and generates a
 /// box
-#[inline(never)]
+#[inline]
 fn resolve_absolute_child(
     tree: &impl LayoutFlexboxContainer,
     node: NodeId,
@@ -261,7 +264,7 @@ fn resolve_child_sizing_keywords(
 
 /// Fills in `item`'s width and height from its insets where they size it, and sets the space it
 /// is measured and laid out in.
-#[inline(never)]
+#[inline]
 fn fill_size_from_insets(item: &mut AbsoluteChild, constants: &AlgoConstants, inset_relative_size: Size<f32>) {
     let container_width = constants.container_size.width;
     let container_height = constants.container_size.height;
@@ -326,7 +329,7 @@ fn measure_absolute_child(
 
 /// `item`'s size clamped by its min and max sizes, and whether its height is imposed from outside
 /// it
-#[inline(never)]
+#[inline]
 fn clamp_absolute_child_size(item: &AbsoluteChild, unclamped_size: Size<f32>) -> (Size<f32>, bool) {
     let AbsoluteChild { min_size, max_size, resolves_own_height, known_dimensions, .. } = *item;
     let mut final_size = unclamped_size.maybe_clamp(min_size, max_size);
@@ -343,7 +346,7 @@ fn clamp_absolute_child_size(item: &AbsoluteChild, unclamped_size: Size<f32>) ->
 /// Sets the layout of `item`, laid out at `final_size` with `layout_output`: its margins and
 /// position, and adds its overflow to `overflow_rect`.
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
+#[inline]
 fn place_absolute_child(
     tree: &mut impl LayoutFlexboxContainer,
     item: &AbsoluteChild,
