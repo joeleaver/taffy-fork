@@ -1,5 +1,5 @@
 //! Step 5 of the flex layout algorithm (css-flexbox-1 §9.3): collecting the flex items into flex
-//! lines, greedily or, for `flex-wrap: balance`, balanced (see [`super::balance`]).
+//! lines, greedily or, for `flex-wrap: balance`, balanced (the `balance` module).
 //!
 //! RINCH (rinch #3595): split out of `flexbox.rs`, unchanged.
 use super::{AlgoConstants, FlexItem, FlexLine};

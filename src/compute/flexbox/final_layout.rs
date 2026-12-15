@@ -18,7 +18,7 @@ use crate::RequestedAxis;
 /// RINCH (#3177): a spine, on the recursion path: the item's inputs and its placement are found
 /// in helpers that return before and run after its layout.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn calculate_flex_item(
+fn calculate_flex_item(
     tree: &mut impl LayoutFlexboxContainer,
     item: &mut FlexItem,
     total_offset_main: &mut f32,
@@ -46,7 +46,7 @@ pub(super) fn calculate_flex_item(
 
 /// The inputs an item is laid out with in the final layout pass
 #[inline(never)]
-pub(super) fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> LayoutInput {
+fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> LayoutInput {
     let container_size = constants.container_size;
     let node_inner_size = constants.node_inner_size;
     let item_known_dimension_definiteness = item_known_dimension_definiteness(constants, item);
@@ -68,7 +68,7 @@ pub(super) fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem
 /// baseline, moves `total_offset_main` past it, and adds its overflow to `total_overflow_rect`.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn place_flex_item(
+fn place_flex_item(
     tree: &mut impl LayoutFlexboxContainer,
     item: &mut FlexItem,
     layout_output: &LayoutOutput,
@@ -188,7 +188,7 @@ pub(super) fn place_flex_item(
 
 /// Calculates the layout line
 #[allow(clippy::too_many_arguments)]
-pub(super) fn calculate_layout_line(
+fn calculate_layout_line(
     tree: &mut impl LayoutFlexboxContainer,
     line: &mut FlexLine,
     total_offset_cross: &mut f32,

@@ -152,7 +152,7 @@ pub(super) fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], const
 /// - [**Align all flex items along the cross-axis**](https://www.w3.org/TR/css-flexbox-1/#algo-cross-align) per `align-self`,
 ///   if neither of the item's cross-axis margins are `auto`.
 #[inline]
-pub(super) fn align_flex_items_along_cross_axis(
+fn align_flex_items_along_cross_axis(
     child: &FlexItem,
     free_space: f32,
     max_baseline: f32,
