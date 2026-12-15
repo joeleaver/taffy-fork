@@ -5,6 +5,9 @@
 //! container's constants are a [`FlowContainer`], the running state a [`FlowState`], and each kind
 //! of child has its own function that lays it out between helpers which return before and run
 //! after the recursive call. Only what is live across the call stays in the calling frames.
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 mod place;
 
 #[cfg(feature = "float_layout")]
@@ -427,7 +430,7 @@ fn float_avoiding_placement(
 
 /// An in-flow, non-floated child's layout input, and what its placement needs from before its
 /// layout
-#[inline(never)]
+#[inline]
 fn in_flow_item_input(
     tree: &mut impl LayoutBlockContainer,
     item: &BlockItem,
@@ -565,7 +568,7 @@ fn lay_out_same_bfc_item(
 }
 
 /// The insets of a child in the container's own block formatting context, and its y offset
-#[inline(never)]
+#[inline]
 fn same_bfc_item_insets(item: &BlockItem, p: &InFlowItem, c: &FlowContainer, s: &FlowState) -> ([f32; 2], f32) {
     // Replaced elements may not have a known width (they are sized by their
     // measure function rather than stretch-sized)

@@ -6,6 +6,9 @@
 //! a thin spine that keeps only what is live across those measures; the rest of each item's work
 //! is in the helpers below, which return before the item is measured. In a debug build every local
 //! of a function has its own stack slot, so this is what keeps a deep tree within a thread's stack.
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 use super::{horizontal_cross_less_margins, AlgoConstants, FlexItem};
 use crate::geometry::{Line, Size};
 use crate::style::{AlignSelf, AvailableSpace, CoreStyle, FlexDirection, FlexboxItemStyle, Overflow};
@@ -150,7 +153,7 @@ fn measure_main_size(
 
 /// The size, available space and known dimensions `child` is measured with, and its sizes
 /// transferred through its aspect ratio.
-#[inline(never)]
+#[inline]
 fn item_measure_inputs(
     tree: &impl LayoutFlexboxContainer,
     constants: &AlgoConstants,
@@ -259,7 +262,7 @@ fn item_measure_inputs(
 
 /// The flex base size of `child` when it is found without measuring it (setting
 /// `flex_basis_is_definite` when it is definite), or else the available space to measure it in.
-#[inline(never)]
+#[inline]
 fn flex_basis(
     tree: &impl LayoutFlexboxContainer,
     constants: &AlgoConstants,
@@ -395,7 +398,7 @@ fn flex_basis(
 /// then sets its resolved minimum main size from its min main size style, if it has one (or its
 /// overflow makes its automatic minimum size 0), and says whether it did. If not, the minimum is
 /// the item's automatic minimum size, which needs its min-content size measured.
-#[inline(never)]
+#[inline]
 fn floor_flex_basis_and_style_minimum(constants: &AlgoConstants, child: &mut FlexItem) -> bool {
     let dir = constants.dir;
     // Floor flex-basis by the padding_border_sum (floors inner_flex_basis at zero)
@@ -428,7 +431,7 @@ fn floor_flex_basis_and_style_minimum(constants: &AlgoConstants, child: &mut Fle
 
 /// `child`'s automatic minimum main size (css-flexbox-1 §4.5) from its min-content main size,
 /// as measured with `inputs`
-#[inline(never)]
+#[inline]
 fn automatic_minimum_main_size(
     dir: FlexDirection,
     child: &FlexItem,
@@ -458,7 +461,7 @@ fn automatic_minimum_main_size(
 
 /// Sets `child`'s hypothetical inner and outer main sizes from its flex base size and its
 /// resolved minimum main size, and whether its main size is imposed from outside it.
-#[inline(never)]
+#[inline]
 fn hypothetical_main_size(constants: &AlgoConstants, child: &mut FlexItem, inputs: &ItemMeasureInputs) {
     let padding_border_axes_sums = (child.padding + child.border).sum_axes().map(Some);
 

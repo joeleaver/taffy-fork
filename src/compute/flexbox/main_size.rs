@@ -4,6 +4,9 @@
 //!
 //! RINCH (#3177): split out of `flexbox.rs` with [`item_intrinsic_main_contribution`], which
 //! measures items and so is on the recursion path; it is a thin spine over helpers.
+//!
+//! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
+//! level" note.
 use super::{horizontal_cross_less_margins, sum_axis_gaps, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
 use crate::style::{AlignSelf, AvailableSpace};
@@ -265,7 +268,7 @@ enum Contribution {
 /// `item`'s contribution to its container's main size (see [`item_intrinsic_main_contribution`])
 /// where it is found without measuring the item, or else the known dimensions and available space
 /// to measure it with.
-#[inline(never)]
+#[inline]
 fn intrinsic_main_contribution_inputs(
     item: &FlexItem,
     available_space: Size<AvailableSpace>,
@@ -369,7 +372,7 @@ fn intrinsic_main_contribution_inputs(
 
 /// `item`'s contribution to its container's main size from its main size measured with
 /// `child_known_dimensions` (see [`item_intrinsic_main_contribution`])
-#[inline(never)]
+#[inline]
 fn measured_intrinsic_main_contribution(
     item: &FlexItem,
     constants: &AlgoConstants,
