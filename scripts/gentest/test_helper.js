@@ -341,12 +341,15 @@ function describeElement(e) {
 
     // The naive rounding can result in 1px gaps in the layout, so Taffy uses a smarter algorithm to avoid this.
     // Chrome also uses a smarter algorithm, but it doesn't expose the output of that rounding.
-    // So we just emulate Taffy's computation here.
+    // So we just emulate Taffy's computation (`round_layout` in src/compute/mod.rs) here: every edge,
+    // the location included, is rounded as an absolute position, and the location is the rounded
+    // absolute position minus the parent's (rinch #2437). Rounding the parent-relative offset on its
+    // own would let the error grow by up to half a pixel per nesting level.
     smartRoundedLayout: {
       width: Math.round(boundingRect.right) - Math.round(boundingRect.left),
       height: Math.round(boundingRect.bottom) - Math.round(boundingRect.top),
-      x: Math.round(boundingRect.x - parentBoundingRect.x),
-      y: Math.round(boundingRect.y - parentBoundingRect.y),
+      x: Math.round(boundingRect.x) - Math.round(parentBoundingRect.x),
+      y: Math.round(boundingRect.y) - Math.round(parentBoundingRect.y),
       scrollWidth: e.scrollWidth,
       scrollHeight: e.scrollHeight,
       clientWidth: e.clientWidth,
