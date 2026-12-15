@@ -7,6 +7,7 @@ use crate::util::sys::f32_max;
 use crate::{CompactLength, Dimension};
 
 /// How a sizing keyword resolves to a used size
+#[derive(Clone, Copy)]
 pub(crate) enum SizingKeywordResolution {
     /// The size is the result of measuring the item under the given available space constraint
     Measure(AvailableSpace),

@@ -1,0 +1,326 @@
+//! Step 7 of the flex layout algorithm, the hypothetical cross size of each item
+//! (css-flexbox-1 §9.4), and the baselines of the items that take part in baseline alignment.
+//!
+//! RINCH (#3177): both lay out items, so they are on the recursion path of nested flex
+//! containers. Each is a thin spine that keeps only what is live across an item's layout; the
+//! rest is in helpers that return before it (in a debug build every local of a function has its
+//! own stack slot).
+use super::{horizontal_cross_less_margins, item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
+use crate::geometry::{Line, Size};
+use crate::style::AvailableSpace;
+use crate::tree::{LayoutFlexboxContainer, LayoutInput, LayoutOutput, LayoutPartialTreeExt, RunMode, SizingMode};
+use crate::util::sys::f32_max;
+use crate::util::MaybeMath;
+use crate::RequestedAxis;
+
+use super::super::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+
+/// What an item's hypothetical cross size is found from, worked out by
+/// [`hypothetical_cross_inputs`]
+struct HypotheticalCrossInputs {
+    /// The item's padding and border in the cross axis
+    padding_border_sum: f32,
+    /// The available space in the main axis: the container's main size
+    known_main: AvailableSpace,
+    /// The item's min cross size, with a size transferred through its aspect ratio
+    transferred_min_cross: Option<f32>,
+    /// The item's max cross size, with a size transferred through its aspect ratio
+    transferred_max_cross: Option<f32>,
+    /// The item's own cross size, if it has one; if not it is measured
+    cross: Option<f32>,
+    /// The available space in the cross axis the item is measured in
+    available_cross: AvailableSpace,
+}
+
+/// Determine the hypothetical cross size of each item.
+///
+/// # [9.4. Cross Size Determination](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
+///
+/// - [**Determine the hypothetical cross size of each item**](https://www.w3.org/TR/css-flexbox-1/#algo-cross-item)
+///   by performing layout with the used main size and the available space, treating auto as fit-content.
+pub(super) fn determine_hypothetical_cross_size(
+    tree: &mut impl LayoutFlexboxContainer,
+    line: &mut FlexLine,
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+) {
+    for child in line.items.iter_mut() {
+        let inputs = hypothetical_cross_inputs(constants, available_space, child);
+
+        // RINCH: measured from the content is imposed from outside
+        // ([`LayoutInput::known_height_is_outer`]); a size of its own is not.
+        child.cross_is_outer = inputs.cross.is_none();
+        let child_inner_cross = match inputs.cross {
+            Some(cross) => cross,
+            None => {
+                let measured = tree
+                    .compute_child_layout(child.node, hypothetical_cross_layout_input(constants, child, &inputs))
+                    .size
+                    .get_abs(constants.dir.cross_axis());
+                measured_hypothetical_cross(constants, child, &inputs, measured)
+            }
+        };
+
+        // RINCH: a table in a column is never narrower than its columns' minimum, whatever its
+        // `width` (Chrome 156, rinch #2328): the item lays out wider, and the line is as wide.
+        let child_inner_cross = if !constants.is_row && child.resolves_own_width {
+            f32_max(child_inner_cross, columns_minimum_width(tree, constants, child, inputs.known_main))
+        } else {
+            child_inner_cross
+        };
+        let child_outer_cross = child_inner_cross + child.margin.cross_axis_sum(constants.dir);
+
+        child.hypothetical_inner_size.set_cross(constants.dir, child_inner_cross);
+        child.hypothetical_outer_size.set_cross(constants.dir, child_outer_cross);
+    }
+}
+
+/// The sizes and available space `child`'s hypothetical cross size is found from.
+#[inline(never)]
+fn hypothetical_cross_inputs(
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    child: &FlexItem,
+) -> HypotheticalCrossInputs {
+    let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
+
+    let child_known_main = constants.container_size.main(constants.dir).into();
+
+    // Sizes transferred through the aspect ratio clamp the hypothetical cross size
+    // https://github.com/w3c/csswg-drafts/issues/10997
+    let transferred_min_cross =
+        child.min_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio).cross(constants.dir);
+    let transferred_max_cross =
+        child.max_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio).cross(constants.dir);
+
+    let child_cross = child
+        .size
+        .cross(constants.dir)
+        .maybe_clamp(transferred_min_cross, transferred_max_cross)
+        .maybe_max(padding_border_sum);
+
+    let child_available_cross = horizontal_cross_less_margins(
+        constants,
+        available_space.cross(constants.dir).map_definite_value(|val| constants.divided_cross_space(val)),
+        child.margin,
+    )
+    .maybe_clamp(transferred_min_cross, transferred_max_cross)
+    .maybe_max(padding_border_sum);
+
+    // A cross size that is a sizing keyword (min-content, max-content, fit-content,
+    // fit-content(...)) determines the available space constraint the item is measured under.
+    // The `stretch` keyword is not resolved here: it stretches to the flex line, which is
+    // handled in `determine_used_cross_size`
+    let cross_stretch_size = constants
+        .node_inner_size
+        .cross(constants.dir)
+        .map(|val| constants.divided_cross_space(val))
+        .maybe_sub(child.margin.cross_axis_sum(constants.dir));
+    let child_available_cross = match resolve_sizing_keyword(
+        child.size_style.cross(constants.dir),
+        cross_stretch_size,
+        constants.node_inner_size.cross(constants.dir),
+    ) {
+        Some(SizingKeywordResolution::Measure(available)) => available,
+        _ => child_available_cross,
+    };
+
+    // RINCH (#1562): in a row, a height the item has only from its ratio is a floor under its
+    // content (`ratio_height_is_content_floor`): it is measured, and floored below.
+    let ratio_cross_is_floor = constants.is_row
+        && child.ratio_height_is_content_floor
+        && child.aspect_ratio.is_some()
+        && child.preferred_size.height.is_none();
+    let child_cross = if ratio_cross_is_floor { None } else { child_cross };
+
+    HypotheticalCrossInputs {
+        padding_border_sum,
+        known_main: child_known_main,
+        transferred_min_cross,
+        transferred_max_cross,
+        cross: child_cross,
+        available_cross: child_available_cross,
+    }
+}
+
+/// The inputs `child` is measured with when it has no cross size of its own
+#[inline(never)]
+fn hypothetical_cross_layout_input(
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    inputs: &HypotheticalCrossInputs,
+) -> LayoutInput {
+    let child_cross = inputs.cross;
+    LayoutInput {
+        run_mode: RunMode::ComputeSize,
+        sizing_mode: SizingMode::ContentSize,
+        axis: constants.dir.cross_axis().into(),
+        known_dimensions: Size {
+            width: if constants.is_row { child.target_size.width.into() } else { child_cross },
+            height: if constants.is_row { child_cross } else { child.target_size.height.into() },
+        },
+        known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
+        parent_size: constants.node_inner_size,
+        available_space: Size {
+            width: if constants.is_row { inputs.known_main } else { inputs.available_cross },
+            height: if constants.is_row { inputs.available_cross } else { inputs.known_main },
+        },
+        vertical_margins_are_collapsible: Line::FALSE,
+        known_height_is_outer: false,
+    }
+}
+
+/// `child`'s inner hypothetical cross size from the cross size it `measured`
+#[inline(never)]
+fn measured_hypothetical_cross(
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    inputs: &HypotheticalCrossInputs,
+    measured: f32,
+) -> f32 {
+    // RINCH (#1571): a cross size with no size of its own comes through the ratio from
+    // the main size after flexing (css-flexbox-1 §9.4 step 7 lays the item out with
+    // its used main size), outright or, for a height, as a floor under the content's
+    // height. A leaf measured in `ContentSize` mode does not apply the ratio itself, so
+    // `flex: 1; aspect-ratio: 4` grown from a 0 basis was 0 tall.
+    let measured = match child.aspect_ratio {
+        Some(ratio) => {
+            let main = child.target_size.main(constants.dir);
+            let ratio_cross = if constants.is_row { main / ratio } else { main * ratio };
+            if constants.is_row && child.ratio_height_is_content_floor {
+                measured.max(ratio_cross)
+            } else {
+                ratio_cross
+            }
+        }
+        None => measured,
+    };
+    // RINCH: measured from the content is imposed from outside. A table measures its own
+    // min and max on its table box, so it is not clamped again here (rinch #2596).
+    if constants.is_row && child.resolves_own_height {
+        measured.max(inputs.padding_border_sum)
+    } else {
+        measured.maybe_clamp(inputs.transferred_min_cross, inputs.transferred_max_cross).max(inputs.padding_border_sum)
+    }
+}
+
+/// The minimum width of a table's columns, for a table in a column (rinch #2328)
+fn columns_minimum_width(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    known_main: AvailableSpace,
+) -> f32 {
+    tree.measure_child_size(
+        child.node,
+        Size::NONE,
+        constants.node_inner_size,
+        Size { width: AvailableSpace::MinContent, height: known_main },
+        SizingMode::ContentSize,
+        crate::AbsoluteAxis::Horizontal,
+        Line::FALSE,
+    )
+}
+
+/// Calculate the base lines of the children.
+pub(super) fn calculate_children_base_lines(
+    tree: &mut impl LayoutFlexboxContainer,
+    node_size: Size<Option<f32>>,
+    available_space: Size<AvailableSpace>,
+    flex_lines: &mut [FlexLine],
+    constants: &AlgoConstants,
+) {
+    // Only compute baselines for flex rows because we only support baseline alignment in the cross axis
+    // where that axis is also the inline axis
+    // TODO: this may need revisiting if/when we support vertical writing modes
+    if !constants.is_row {
+        return;
+    }
+
+    for line in flex_lines {
+        // If a flex line has one or zero items participating in baseline alignment then baseline alignment is a no-op so we skip
+        if !line_has_baseline_alignment(line, constants) {
+            continue;
+        }
+
+        for child in line.items.iter_mut() {
+            // Only calculate baselines for children participating in baseline alignment
+            if !child.participates_in_baseline_alignment(constants.dir) {
+                continue;
+            }
+
+            let measured_size_and_baselines = tree
+                .compute_child_layout(child.node, baseline_layout_input(constants, child, node_size, available_space));
+            set_item_baseline(child, &measured_size_and_baselines);
+        }
+    }
+}
+
+/// Whether more than one of `line`'s items participates in baseline alignment
+#[inline(never)]
+fn line_has_baseline_alignment(line: &FlexLine, constants: &AlgoConstants) -> bool {
+    let line_baseline_child_count =
+        line.items.iter().filter(|child| child.participates_in_baseline_alignment(constants.dir)).count();
+    line_baseline_child_count > 1
+}
+
+/// The inputs an item is laid out with to find its baseline
+#[inline(never)]
+fn baseline_layout_input(
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    node_size: Size<Option<f32>>,
+    available_space: Size<AvailableSpace>,
+) -> LayoutInput {
+    LayoutInput {
+        run_mode: RunMode::PerformLayout,
+        sizing_mode: SizingMode::ContentSize,
+        axis: RequestedAxis::Both,
+        known_dimensions: Size {
+            width: if constants.is_row {
+                child.target_size.width.into()
+            } else {
+                child.hypothetical_inner_size.width.into()
+            },
+            height: if constants.is_row {
+                child.hypothetical_inner_size.height.into()
+            } else {
+                child.target_size.height.into()
+            },
+        },
+        known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
+        parent_size: constants.node_inner_size,
+        available_space: Size {
+            width: if constants.is_row {
+                constants.container_size.width.into()
+            } else {
+                available_space.width.maybe_set(node_size.width)
+            },
+            height: if constants.is_row {
+                available_space.height.maybe_set(node_size.height)
+            } else {
+                constants.container_size.height.into()
+            },
+        },
+        vertical_margins_are_collapsible: Line::FALSE,
+        known_height_is_outer: false,
+    }
+}
+
+/// Sets `child`'s baseline from its layout output
+#[inline(never)]
+fn set_item_baseline(child: &mut FlexItem, measured_size_and_baselines: &LayoutOutput) {
+    let baseline = measured_size_and_baselines.baselines.first;
+    let height = measured_size_and_baselines.size.height;
+
+    // Scroll containers' baselines are determined from their content as if scrolled to the
+    // initial position, but are additionally clamped to their border box.
+    // See https://github.com/w3c/csswg-drafts/issues/7660
+    let baseline = if child.overflow.y.is_scroll_container() {
+        baseline.unwrap_or(height).min(height).max(0.0)
+    } else {
+        baseline.unwrap_or(height)
+    };
+
+    child.baseline = baseline + child.margin.top;
+}
