@@ -172,6 +172,10 @@ pub(in crate::compute::block) fn commit_item_layouts(tree: &mut impl LayoutBlock
 }
 
 /// 4. Layout absolutely positioned children, in the container's padding box
+///
+/// RINCH (rinch #3623): `#[inline(never)]`, like flexbox's absolutely positioned children: it has
+/// one caller, the block spine, and inlined there its frame would be part of every block level's.
+#[inline(never)]
 pub(in crate::compute::block) fn lay_out_absolute_children(
     tree: &mut impl LayoutBlockContainer,
     setup: &InnerSetup,

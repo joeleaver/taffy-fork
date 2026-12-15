@@ -30,26 +30,34 @@
 //! - Block's in-flow and float hand-off helpers and flex's base size, hypothetical cross size,
 //!   intrinsic contribution, absolute-child and final-layout (`final_item_layout_input`,
 //!   `place_flex_item`; rinch #3595) helpers run **once per item** (per child of the
-//!   container) and are `#[inline]` (rinch #3566). So are grid's `measure_item_size_both`,
-//!   `measure_item_size`, `lay_out_item` and `place_grid_item`, and block's floated-child
-//!   `float_item_input` and `place_float_item` (rinch #3595). A debug build never inlines them,
-//!   so their locals get no slot in the spine's debug frame, which is where the stack goes; a
-//!   release build inlines them, which saves a call per item and, measured, does not grow the
-//!   spine's release frame. Inlining flex's final-layout helpers ran 0.36-0.43% fewer
-//!   instructions on rinch's four `list_500` relayout benchmarks; grid's ran 0.25% fewer on its
-//!   430-card grid and made a level of nested grids 56 bytes smaller, and the float helpers
-//!   made a level of nested floats 64 bytes smaller.
-//! - Per-item helpers measured and left `#[inline(never)]` (rinch #3595), as inlining grows a
-//!   level's release frame with no gain to show for it: grid's `resolve_grid_item` (a grid
-//!   level 13.6% larger), block's `float_avoiding_placement` (a block level 8% larger) and the
-//!   absolutely positioned child's `resolve_absolute_child`, `fill_size_from_insets`,
-//!   `measured_absolute_child_size` and `place_absolute_child` (an absolutely positioned level
-//!   5% larger). A helper becomes `#[inline]` only once its release frame is measured.
+//!   container) and are `#[inline]` (rinch #3566). A debug build never inlines them, so their
+//!   locals get no slot in the spine's debug frame, which is where the stack goes; a release
+//!   build inlines them, which saves a call per item and, measured, does not grow the spine's
+//!   release frame. Inlining flex's final-layout helpers ran 0.36-0.43% fewer instructions on
+//!   rinch's four `list_500` relayout benchmarks, with no level's frame larger.
+//! - The other per-item helpers were measured (rinch #3595) and stay `#[inline(never)]`, as no
+//!   instruction gain could be shown for them. Grid's `measure_item_size_both`,
+//!   `measure_item_size` and `lay_out_item`, and block's floated-child `float_item_input` and
+//!   `place_float_item`, make a release level of nested grids 55 bytes and of nested floats 48
+//!   bytes smaller when inlined, but the instruction change on rinch's grid and table
+//!   benchmarks moved with unrelated rinch code: with these and `place_grid_item` inlined, the
+//!   430-card grid ran 0.34% fewer on one base and 0.21% more on the next, and the float
+//!   helpers alone, which it never calls, moved it 0.51%. Grid's `place_grid_item` alone (a grid level 6% larger),
+//!   `resolve_grid_item` (13.6% larger), block's `float_avoiding_placement` (a block level 8%
+//!   larger) and the absolutely positioned child's `resolve_absolute_child`,
+//!   `fill_size_from_insets`, `measured_absolute_child_size` and `place_absolute_child` (an
+//!   absolutely positioned level 5% larger) grow a level's release frame as well. A helper
+//!   becomes `#[inline]` only once its release frame and instruction counts are measured.
 //! - A helper is `#[inline(never)]` when a release build would otherwise fold large locals into
 //!   a spine's frame: [`compute_block_layout`]'s content-based width and hidden children (1,088
 //!   bytes a level in `compute_inner` when inlined, 560 without), its in-flow children's final
 //!   layout (inlined, it puts its frame on the path of absolutely positioned and floated children
-//!   too; rinch #3595), and the helpers that run once per container. Whether the optimizer inlines
+//!   too; rinch #3595), the absolutely positioned children's layout of block and flexbox (one
+//!   caller each, the spine: inlined, flexbox's put 920 bytes on every flex level, 1,775 to 1,919
+//!   bytes a level instead of 1,087, with no absolutely positioned child anywhere; rinch #3623),
+//!   and the other helpers that run once per container and lay children out (flexbox's base
+//!   size, container main size, hypothetical cross size and baselines, block's content-based
+//!   width; rinch #3623). Whether the optimizer inlines
 //!   a helper with no attribute can change with an unrelated move between modules, so a helper
 //!   whose inlining matters to the stack says so.
 //!

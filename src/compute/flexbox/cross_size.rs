@@ -47,6 +47,10 @@ struct HypotheticalCrossInputs {
 ///
 /// - [**Determine the hypothetical cross size of each item**](https://www.w3.org/TR/css-flexbox-1/#algo-cross-item)
 ///   by performing layout with the used main size and the available space, treating auto as fit-content.
+///
+/// RINCH (rinch #3623): `#[inline(never)]`: it lays children out and has one caller, the spine,
+/// which would carry its frame on every level if it were inlined (`compute`'s "stack per level").
+#[inline(never)]
 pub(super) fn determine_hypothetical_cross_size(
     tree: &mut impl LayoutFlexboxContainer,
     line: &mut FlexLine,
@@ -232,6 +236,10 @@ fn columns_minimum_width(
 }
 
 /// Calculate the base lines of the children.
+///
+/// RINCH (rinch #3623): `#[inline(never)]`: it lays children out and has one caller, the spine,
+/// which would carry its frame on every level if it were inlined (`compute`'s "stack per level").
+#[inline(never)]
 pub(super) fn calculate_children_base_lines(
     tree: &mut impl LayoutFlexboxContainer,
     node_size: Size<Option<f32>>,

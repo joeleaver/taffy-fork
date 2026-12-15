@@ -367,6 +367,10 @@ pub(super) fn inner_setup(
 }
 
 /// The container's content-based border-box width, clamped by its min and max widths
+///
+/// RINCH (rinch #3623): `#[inline(never)]`: it lays children out and has one caller, the spine,
+/// which would carry its frame on every level if it were inlined (`compute`'s "stack per level").
+#[inline(never)]
 pub(super) fn content_based_outer_width(
     tree: &mut impl LayoutBlockContainer,
     setup: &InnerSetup,
