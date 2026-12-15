@@ -410,9 +410,9 @@ mod tests {
 
     mod test_placement_algorithm {
         use crate::compute::grid::implicit_grid::compute_grid_size_estimate;
+        use crate::compute::grid::types::CellOccupancyMatrix;
         use crate::compute::grid::types::TrackCounts;
         use crate::compute::grid::util::*;
-        use crate::compute::grid::CellOccupancyMatrix;
         use crate::compute::grid::NamedLineResolver;
         use crate::compute::grid::OriginZeroLine;
         use crate::prelude::*;
@@ -465,9 +465,9 @@ mod tests {
             }
 
             // Assert that the correct number of implicit rows have been generated
-            let actual_row_counts = *cell_occupancy_matrix.track_counts(crate::compute::grid::AbsoluteAxis::Vertical);
+            let actual_row_counts = *cell_occupancy_matrix.track_counts(crate::geometry::AbsoluteAxis::Vertical);
             assert_eq!(actual_row_counts, expected_row_counts, "row track counts");
-            let actual_col_counts = *cell_occupancy_matrix.track_counts(crate::compute::grid::AbsoluteAxis::Horizontal);
+            let actual_col_counts = *cell_occupancy_matrix.track_counts(crate::geometry::AbsoluteAxis::Horizontal);
             assert_eq!(actual_col_counts, expected_col_counts, "column track counts");
         }
 

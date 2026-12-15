@@ -502,11 +502,16 @@ impl<S: CheapCloneStr> NamedLineResolver<S> {
         .resolve_line_names(line)
     }
 
-    /// Move the row and column line-name maps into the detailed grid information
+    /// Move the row and column line-name maps into the detailed grid information (leaving the
+    /// resolver's own maps empty: it is done with once the grid is laid out)
     #[cfg(feature = "detailed_layout_info")]
-    pub(crate) fn populate_detailed_line_resolvers(self, rows: &mut GridLineNames<S>, columns: &mut GridLineNames<S>) {
-        rows.resolver = self.row_lines;
-        columns.resolver = self.column_lines;
+    pub(crate) fn populate_detailed_line_resolvers(
+        &mut self,
+        rows: &mut GridLineNames<S>,
+        columns: &mut GridLineNames<S>,
+    ) {
+        rows.resolver = core::mem::take(&mut self.row_lines);
+        columns.resolver = core::mem::take(&mut self.column_lines);
     }
 
     /// Get the number of columns defined by the grid areas
