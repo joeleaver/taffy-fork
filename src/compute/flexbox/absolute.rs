@@ -72,6 +72,14 @@ struct AbsoluteChild {
 }
 
 /// Perform absolute layout on all absolutely positioned children.
+///
+/// RINCH (rinch #3623): `#[inline(never)]`. It has one caller, [`compute_flexbox_layout`], so the
+/// optimizer may inline it, and then its 920-byte frame is part of every flex level's frame,
+/// whether or not the level has an absolutely positioned child (1,087 → 1,791 bytes a level of
+/// nested flex boxes, depending only on unrelated code elsewhere in the binary).
+///
+/// [`compute_flexbox_layout`]: super::compute_flexbox_layout
+#[inline(never)]
 pub(super) fn perform_absolute_layout_on_absolute_children(
     tree: &mut impl LayoutFlexboxContainer,
     node: NodeId,
