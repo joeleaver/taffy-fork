@@ -1,5 +1,7 @@
-//! Step 7 of the flex layout algorithm, the hypothetical cross size of each item
-//! (css-flexbox-1 §9.4), and the baselines of the items that take part in baseline alignment.
+//! Cross size determination (css-flexbox-1 §9.4): the hypothetical cross size of each item
+//! (step 7), the baselines of the items that take part in baseline alignment, the cross size of
+//! each line (step 8), `align-content: stretch` (step 9) and each item's used cross size
+//! (step 11). Steps 8 to 11 were split out of `flexbox.rs` unchanged (rinch #3595).
 //!
 //! RINCH (#3177): both lay out items, so they are on the recursion path of nested flex
 //! containers. Each is a thin spine that keeps only what is live across an item's layout; the
@@ -8,13 +10,17 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
+use super::sum_axis_gaps;
 use super::{horizontal_cross_less_margins, item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
-use crate::style::AvailableSpace;
-use crate::tree::{LayoutFlexboxContainer, LayoutInput, LayoutOutput, LayoutPartialTreeExt, RunMode, SizingMode};
+use crate::style::CoreStyle;
+use crate::style::{AlignContent, AlignSelf, AvailableSpace};
+use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt};
+use crate::tree::{LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::util::sys::f32_max;
 use crate::util::MaybeMath;
-use crate::RequestedAxis;
+use crate::util::{MaybeResolve, ResolveOrZero};
+use crate::{BoxSizing, RequestedAxis};
 
 use super::super::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
 
@@ -326,4 +332,184 @@ fn set_item_baseline(child: &mut FlexItem, measured_size_and_baselines: &LayoutO
     };
 
     child.baseline = baseline + child.margin.top;
+}
+
+/// Calculate the cross size of each flex line.
+///
+/// # [9.4. Cross Size Determination](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
+///
+/// - [**Calculate the cross size of each flex line**](https://www.w3.org/TR/css-flexbox-1/#algo-cross-line).
+#[inline]
+pub(super) fn calculate_cross_size(
+    flex_lines: &mut [FlexLine],
+    node_size: Size<Option<f32>>,
+    constants: &AlgoConstants,
+) {
+    // If the flex container is single-line and has a definite cross size,
+    // the cross size of the flex line is the flex container’s inner cross size.
+    if !constants.is_wrap && node_size.cross(constants.dir).is_some() {
+        let cross_axis_padding_border = constants.content_box_inset.cross_axis_sum(constants.dir);
+        let cross_min_size = constants.min_size.cross(constants.dir);
+        let cross_max_size = constants.max_size.cross(constants.dir);
+        flex_lines[0].cross_size = node_size
+            .cross(constants.dir)
+            .maybe_clamp(cross_min_size, cross_max_size)
+            .maybe_sub(cross_axis_padding_border)
+            .maybe_max(0.0)
+            .unwrap_or(0.0);
+    } else {
+        // Otherwise, for each flex line:
+        //
+        //    1. Collect all the flex items whose inline-axis is parallel to the main-axis, whose
+        //       align-self is baseline, and whose cross-axis margins are both non-auto. Find the
+        //       largest of the distances between each item’s baseline and its hypothetical outer
+        //       cross-start edge, and the largest of the distances between each item’s baseline
+        //       and its hypothetical outer cross-end edge, and sum these two values.
+
+        //    2. Among all the items not collected by the previous step, find the largest
+        //       outer hypothetical cross size.
+
+        //    3. The used cross-size of the flex line is the largest of the numbers found in the
+        //       previous two steps and zero.
+        for line in flex_lines.iter_mut() {
+            let max_baseline: f32 = line.items.iter().map(|child| child.baseline).fold(0.0, |acc, x| acc.max(x));
+            line.cross_size = line
+                .items
+                .iter()
+                .map(|child| {
+                    if child.participates_in_baseline_alignment(constants.dir) {
+                        max_baseline - child.baseline + child.hypothetical_outer_size.cross(constants.dir)
+                    } else {
+                        child.hypothetical_outer_size.cross(constants.dir)
+                    }
+                })
+                .fold(0.0, |acc, x| acc.max(x));
+        }
+
+        // If the flex container is single-line, then clamp the line’s cross-size to be within the container’s computed min and max cross sizes.
+        // Note that if CSS 2.1’s definition of min/max-width/height applied more generally, this behavior would fall out automatically.
+        if !constants.is_wrap {
+            let cross_axis_padding_border = constants.content_box_inset.cross_axis_sum(constants.dir);
+            let cross_min_size = constants.min_size.cross(constants.dir);
+            let cross_max_size = constants.max_size.cross(constants.dir);
+            flex_lines[0].cross_size = flex_lines[0].cross_size.maybe_clamp(
+                cross_min_size.maybe_sub(cross_axis_padding_border),
+                cross_max_size.maybe_sub(cross_axis_padding_border),
+            );
+        }
+    }
+}
+
+/// Handle 'align-content: stretch'.
+///
+/// # [9.4. Cross Size Determination](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
+///
+/// - [**Handle 'align-content: stretch'**](https://www.w3.org/TR/css-flexbox-1/#algo-line-stretch). If the flex container has a definite cross size, align-content is stretch,
+///   and the sum of the flex lines' cross sizes is less than the flex container’s inner cross size,
+///   increase the cross size of each flex line by equal amounts such that the sum of their cross sizes exactly equals the flex container’s inner cross size.
+#[inline]
+pub(super) fn handle_align_content_stretch(
+    flex_lines: &mut [FlexLine],
+    node_size: Size<Option<f32>>,
+    constants: &AlgoConstants,
+) {
+    if constants.align_content == AlignContent::STRETCH {
+        let cross_axis_padding_border = constants.content_box_inset.cross_axis_sum(constants.dir);
+        let cross_min_size = constants.min_size.cross(constants.dir);
+        let cross_max_size = constants.max_size.cross(constants.dir);
+        let container_min_inner_cross = node_size
+            .cross(constants.dir)
+            .or(cross_min_size)
+            .maybe_clamp(cross_min_size, cross_max_size)
+            .maybe_sub(cross_axis_padding_border)
+            .maybe_max(0.0)
+            .unwrap_or(0.0);
+
+        let total_cross_axis_gap = sum_axis_gaps(constants.gap.cross(constants.dir), flex_lines.len());
+        let lines_total_cross: f32 = flex_lines.iter().map(|line| line.cross_size).sum::<f32>() + total_cross_axis_gap;
+
+        if lines_total_cross < container_min_inner_cross {
+            let remaining = container_min_inner_cross - lines_total_cross;
+            let addition = remaining / flex_lines.len() as f32;
+            flex_lines.iter_mut().for_each(|line| line.cross_size += addition);
+        }
+    }
+}
+
+/// Determine the used cross size of each flex item.
+///
+/// # [9.4. Cross Size Determination](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
+///
+/// - [**Determine the used cross size of each flex item**](https://www.w3.org/TR/css-flexbox-1/#algo-stretch). If a flex item has align-self: stretch, its computed cross size property is auto,
+///   and neither of its cross-axis margins are auto, the used outer cross size is the used cross size of its flex line, clamped according to the item’s used min and max cross sizes.
+///   Otherwise, the used cross size is the item’s hypothetical cross size.
+///
+///   If the flex item has align-self: stretch, redo layout for its contents, treating this used size as its definite cross size so that percentage-sized children can be resolved.
+///
+///   **Note that this step does not affect the main size of the flex item, even if it has an intrinsic aspect ratio**.
+#[inline]
+pub(super) fn determine_used_cross_size(
+    tree: &impl LayoutFlexboxContainer,
+    flex_lines: &mut [FlexLine],
+    constants: &AlgoConstants,
+) {
+    for line in flex_lines {
+        let line_cross_size = line.cross_size;
+
+        for child in line.items.iter_mut() {
+            let child_style = tree.get_flexbox_child_style(child.node);
+            // A cross size of `stretch` stretches to the flex line like align-self: stretch
+            // (but regardless of the alignment style)
+            let cross_is_stretch = child.size_style.cross(constants.dir).is_stretch();
+            child.target_size.set_cross(
+                constants.dir,
+                if !child.margin_is_auto.cross_start(constants.dir)
+                    && !child.margin_is_auto.cross_end(constants.dir)
+                    && (cross_is_stretch
+                        || (child.align_self == AlignSelf::STRETCH
+                            && child_style.size().cross(constants.dir).is_auto()))
+                {
+                    // For some reason this particular usage of max_width is an exception to the rule that max_width's transfer
+                    // using the aspect_ratio (if set). Both Chrome and Firefox agree on this. And reading the spec, it seems like
+                    // a reasonable interpretation. Although it seems to me that the spec *should* apply aspect_ratio here.
+                    let padding = child_style
+                        .padding()
+                        .resolve_or_zero(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+                    let border = child_style
+                        .border()
+                        .resolve_or_zero(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+                    let pb_sum = (padding + border).sum_axes();
+                    let box_sizing_adjustment =
+                        if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+
+                    let max_size_ignoring_aspect_ratio = child_style
+                        .max_size()
+                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
+                        .maybe_add(box_sizing_adjustment);
+
+                    let stretched = line_cross_size - child.margin.cross_axis_sum(constants.dir);
+                    let clamped = stretched.maybe_clamp(
+                        child.min_size.cross(constants.dir),
+                        max_size_ignoring_aspect_ratio.cross(constants.dir),
+                    );
+                    // RINCH: a stretch is imposed from outside ([`LayoutInput::known_height_is_outer`],
+                    // rinch #2596). A table takes it whole: its own min and max hold its table box,
+                    // what is left of the stretch after its captions (Chrome 156).
+                    child.cross_is_outer = true;
+                    if constants.is_row && child.resolves_own_height {
+                        stretched
+                    } else {
+                        clamped
+                    }
+                } else {
+                    child.hypothetical_inner_size.cross(constants.dir)
+                },
+            );
+
+            child.outer_target_size.set_cross(
+                constants.dir,
+                child.target_size.cross(constants.dir) + child.margin.cross_axis_sum(constants.dir),
+            );
+        }
+    }
 }
