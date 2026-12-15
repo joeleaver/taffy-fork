@@ -2,8 +2,8 @@
 use crate::compute::common::alignment::compute_alignment_offset;
 use crate::geometry::{Line, Point, Rect, Size};
 use crate::style::{
-    AlignContent, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, Contain,
-    JustifyContent, LengthPercentageAuto, Overflow, Position,
+    AlignContent, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, Contain, JustifyContent,
+    LengthPercentageAuto, Overflow, Position,
 };
 use crate::style::{CoreStyle, FlexDirection, FlexboxContainerStyle, FlexboxItemStyle};
 use crate::style_helpers::TaffyMaxContent;
@@ -260,6 +260,7 @@ impl AlgoConstants {
 /// that keeps only what is live across the layouts of the items; the rest of its work is in
 /// helpers that return before those layouts (in a debug build every local of a function has its
 /// own stack slot).
+#[inline(never)]
 pub fn compute_flexbox_layout(
     tree: &mut impl LayoutFlexboxContainer,
     node: NodeId,
@@ -278,11 +279,7 @@ pub fn compute_flexbox_layout(
     let mut output = compute_preliminary(
         tree,
         node,
-        LayoutInput {
-            known_dimensions,
-            known_dimensions_are_definite: sizing.known_dimensions_are_definite,
-            ..inputs
-        },
+        LayoutInput { known_dimensions, known_dimensions_are_definite: sizing.known_dimensions_are_definite, ..inputs },
     );
 
     // Layout containment suppresses the box's baseline for baseline-alignment purposes
@@ -532,7 +529,11 @@ fn perform_hidden_layout_on_hidden_children(tree: &mut impl LayoutFlexboxContain
 /// The container's layout output: its size, the overflow of its content, and its first
 /// baseline.
 #[inline(never)]
-fn container_layout_output(flex_lines: &[FlexLine], constants: &AlgoConstants, overflow_rect: Rect<f32>) -> LayoutOutput {
+fn container_layout_output(
+    flex_lines: &[FlexLine],
+    constants: &AlgoConstants,
+    overflow_rect: Rect<f32>,
+) -> LayoutOutput {
     // 8.5. Flex Container Baselines: calculate the flex container's first baseline
     // See https://www.w3.org/TR/css-flexbox-1/#flex-baselines
     // The baselines are generated from the startmost flex line, where "startmost" refers to the

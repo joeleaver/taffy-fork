@@ -7,7 +7,9 @@
 //! nesting level while the items are laid out.
 use crate::geometry::Size;
 use crate::style::{AvailableSpace, Contain, CoreStyle, FlexboxContainerStyle, FlexboxItemStyle, Position};
-use crate::tree::{LayoutFlexboxContainer, LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, RunMode, SizingMode};
+use crate::tree::{
+    LayoutFlexboxContainer, LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, RunMode, SizingMode,
+};
 use crate::util::debug::debug_log;
 use crate::util::sys::{f32_max, f32_min};
 use crate::util::MaybeMath;

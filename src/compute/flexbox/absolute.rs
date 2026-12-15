@@ -166,10 +166,8 @@ fn resolve_absolute_child(
 
     // Resolve inset
     // Insets are resolved against the container size minus border
-    let left =
-        child_style.inset().left.maybe_resolve(inset_relative_size.width, |val, basis| tree.calc(val, basis));
-    let right =
-        child_style.inset().right.maybe_resolve(inset_relative_size.width, |val, basis| tree.calc(val, basis));
+    let left = child_style.inset().left.maybe_resolve(inset_relative_size.width, |val, basis| tree.calc(val, basis));
+    let right = child_style.inset().right.maybe_resolve(inset_relative_size.width, |val, basis| tree.calc(val, basis));
     let top = child_style.inset().top.maybe_resolve(inset_relative_size.height, |val, basis| tree.calc(val, basis));
     let bottom =
         child_style.inset().bottom.maybe_resolve(inset_relative_size.height, |val, basis| tree.calc(val, basis));
@@ -234,8 +232,19 @@ fn resolve_child_sizing_keywords(
     item: &mut AbsoluteChild,
     inset_relative_size: Size<f32>,
 ) {
-    let AbsoluteChild { node: child, size_style, margin, left, right, top, bottom, aspect_ratio, min_size, max_size, .. } =
-        *item;
+    let AbsoluteChild {
+        node: child,
+        size_style,
+        margin,
+        left,
+        right,
+        top,
+        bottom,
+        aspect_ratio,
+        min_size,
+        max_size,
+        ..
+    } = *item;
     let mut known_dimensions = item.known_dimensions;
     resolve_absolute_sizing_keywords(
         tree,
@@ -256,8 +265,9 @@ fn resolve_child_sizing_keywords(
 fn fill_size_from_insets(item: &mut AbsoluteChild, constants: &AlgoConstants, inset_relative_size: Size<f32>) {
     let container_width = constants.container_size.width;
     let container_height = constants.container_size.height;
-    let AbsoluteChild { margin, left, right, top, bottom, aspect_ratio, min_size, max_size, resolves_own_height, .. } =
-        *item;
+    let AbsoluteChild {
+        margin, left, right, top, bottom, aspect_ratio, min_size, max_size, resolves_own_height, ..
+    } = *item;
     let mut known_dimensions = item.known_dimensions;
 
     // Fill in width from left/right and reapply aspect ratio if:
@@ -275,8 +285,7 @@ fn fill_size_from_insets(item: &mut AbsoluteChild, constants: &AlgoConstants, in
     //   - Item has both top and bottom inset properties set
     //   - RINCH: and the item is not a table (rinch #2403)
     if let (None, Some(top), Some(bottom), false) = (known_dimensions.height, top, bottom, resolves_own_height) {
-        let new_height_raw =
-            inset_relative_size.height.maybe_sub(margin.top).maybe_sub(margin.bottom) - top - bottom;
+        let new_height_raw = inset_relative_size.height.maybe_sub(margin.top).maybe_sub(margin.bottom) - top - bottom;
         known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
         known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
     }
@@ -368,11 +377,7 @@ fn place_absolute_child(
     // its `height` gives it (Chrome 156, rinch #2358), nor narrower than its columns' minimum,
     // whatever its `width` (rinch #2328). Its insets do not size it (above, rinch #2403).
     let final_size = Size {
-        width: if resolves_own_width {
-            f32_max(final_size.width, layout_output.size.width)
-        } else {
-            final_size.width
-        },
+        width: if resolves_own_width { f32_max(final_size.width, layout_output.size.width) } else { final_size.width },
         height: if resolves_own_height {
             f32_max(final_size.height, layout_output.size.height)
         } else {
@@ -428,13 +433,10 @@ fn place_absolute_child(
     let cross_is_rtl = cross_axis_is_horizontal && constants.layout_direction.is_rtl();
     let main_axis_flex_start_reversed = constants.dir.is_reverse() ^ main_is_rtl;
     let cross_axis_flex_start_reversed = constants.is_wrap_reverse ^ cross_is_rtl;
-    let main_start_scrollbar_offset =
-        if main_is_rtl { constants.scrollbar_gutter.main(constants.dir) } else { 0.0 };
-    let cross_start_scrollbar_offset =
-        if cross_is_rtl { constants.scrollbar_gutter.cross(constants.dir) } else { 0.0 };
+    let main_start_scrollbar_offset = if main_is_rtl { constants.scrollbar_gutter.main(constants.dir) } else { 0.0 };
+    let cross_start_scrollbar_offset = if cross_is_rtl { constants.scrollbar_gutter.cross(constants.dir) } else { 0.0 };
     let main_end_scrollbar_offset = if main_is_rtl { 0.0 } else { constants.scrollbar_gutter.main(constants.dir) };
-    let cross_end_scrollbar_offset =
-        if cross_is_rtl { 0.0 } else { constants.scrollbar_gutter.cross(constants.dir) };
+    let cross_end_scrollbar_offset = if cross_is_rtl { 0.0 } else { constants.scrollbar_gutter.cross(constants.dir) };
 
     // Apply main-axis alignment
     // let free_main_space = free_space.main(constants.dir) - resolved_margin.main_axis_sum(constants.dir);
@@ -476,10 +478,8 @@ fn place_absolute_child(
             AlignContentKeyword::End => main_is_rtl,
             _ => true,
         };
-        match (
-            constants.justify_content.unwrap_or(JustifyContent::FLEX_START).keyword(),
-            main_axis_flex_start_reversed,
-        ) {
+        match (constants.justify_content.unwrap_or(JustifyContent::FLEX_START).keyword(), main_axis_flex_start_reversed)
+        {
             (AlignContentKeyword::SpaceBetween, false)
             | (AlignContentKeyword::Stretch, false)
             | (AlignContentKeyword::FlexStart, false)
@@ -488,8 +488,7 @@ fn place_absolute_child(
             }
             (AlignContentKeyword::Start | AlignContentKeyword::End, _) => {
                 if start_position {
-                    constants.content_box_inset.main_start(constants.dir)
-                        + resolved_margin.main_start(constants.dir)
+                    constants.content_box_inset.main_start(constants.dir) + resolved_margin.main_start(constants.dir)
                 } else {
                     constants.container_size.main(constants.dir)
                         - constants.content_box_inset.main_end(constants.dir)
@@ -509,8 +508,7 @@ fn place_absolute_child(
             (AlignContentKeyword::SpaceEvenly, _)
             | (AlignContentKeyword::SpaceAround, _)
             | (AlignContentKeyword::Center, _) => {
-                (constants.container_size.main(constants.dir)
-                    + constants.content_box_inset.main_start(constants.dir)
+                (constants.container_size.main(constants.dir) + constants.content_box_inset.main_start(constants.dir)
                     - constants.content_box_inset.main_end(constants.dir)
                     - final_size.main(constants.dir)
                     + resolved_margin.main_start(constants.dir)
@@ -545,8 +543,7 @@ fn place_absolute_child(
         }
     } else {
         let cross_overflows = final_size.cross(constants.dir) + resolved_margin.cross_axis_sum(constants.dir)
-            > constants.container_size.cross(constants.dir)
-                - constants.content_box_inset.cross_axis_sum(constants.dir);
+            > constants.container_size.cross(constants.dir) - constants.content_box_inset.cross_axis_sum(constants.dir);
         let cross_keyword = resolve_self_alignment_safety(align_self, cross_overflows);
         // `start`/`end` (and `baseline`, whose static-position fallback is `start`) are
         // writing-mode relative: they flip for RTL but not for `wrap-reverse`.
@@ -562,8 +559,7 @@ fn place_absolute_child(
             // Note: Stretch should be FlexStart not Start when we support both
             (AlignItemsKeyword::Start | AlignItemsKeyword::End | AlignItemsKeyword::Baseline, _) => {
                 if start_position {
-                    constants.content_box_inset.cross_start(constants.dir)
-                        + resolved_margin.cross_start(constants.dir)
+                    constants.content_box_inset.cross_start(constants.dir) + resolved_margin.cross_start(constants.dir)
                 } else {
                     constants.container_size.cross(constants.dir)
                         - constants.content_box_inset.cross_end(constants.dir)
@@ -571,20 +567,17 @@ fn place_absolute_child(
                         - resolved_margin.cross_end(constants.dir)
                 }
             }
-            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, false)
-            | (AlignItemsKeyword::FlexEnd, true) => {
+            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, false) | (AlignItemsKeyword::FlexEnd, true) => {
                 constants.content_box_inset.cross_start(constants.dir) + resolved_margin.cross_start(constants.dir)
             }
-            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, true)
-            | (AlignItemsKeyword::FlexEnd, false) => {
+            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, true) | (AlignItemsKeyword::FlexEnd, false) => {
                 constants.container_size.cross(constants.dir)
                     - constants.content_box_inset.cross_end(constants.dir)
                     - final_size.cross(constants.dir)
                     - resolved_margin.cross_end(constants.dir)
             }
             (AlignItemsKeyword::Center, _) => {
-                (constants.container_size.cross(constants.dir)
-                    + constants.content_box_inset.cross_start(constants.dir)
+                (constants.container_size.cross(constants.dir) + constants.content_box_inset.cross_start(constants.dir)
                     - constants.content_box_inset.cross_end(constants.dir)
                     - final_size.cross(constants.dir)
                     + resolved_margin.cross_start(constants.dir)

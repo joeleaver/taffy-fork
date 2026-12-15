@@ -179,18 +179,9 @@ fn item_measure_inputs(
         let percent = |v: crate::CompactLength| v.uses_percentage();
         let (padding, border) = (child_style.padding(), child_style.border());
         let (size, min, max) = (child_style.size(), child_style.min_size(), child_style.max_size());
-        [
-            padding.left,
-            padding.right,
-            padding.top,
-            padding.bottom,
-            border.left,
-            border.right,
-            border.top,
-            border.bottom,
-        ]
-        .into_iter()
-        .any(|v| percent(v.into_raw()))
+        [padding.left, padding.right, padding.top, padding.bottom, border.left, border.right, border.top, border.bottom]
+            .into_iter()
+            .any(|v| percent(v.into_raw()))
             || [size.width, size.height].into_iter().any(|v| percent(v.into_raw()))
             || [min.width, min.height, max.width, max.height].into_iter().any(|v| percent(v.into_raw()))
     };
@@ -238,7 +229,10 @@ fn item_measure_inputs(
         // Clamp the definite cross size by the cross min/max sizes so that sizes
         // transferred through an intrinsic aspect ratio (e.g. for replaced elements)
         // are based on the used cross size.
-        ckd.set_cross(dir, ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)));
+        ckd.set_cross(
+            dir,
+            ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)),
+        );
         if child.align_self == AlignSelf::STRETCH
             && !child.margin_is_auto.cross_start(constants.dir)
             && !child.margin_is_auto.cross_end(constants.dir)
@@ -475,8 +469,9 @@ fn hypothetical_main_size(constants: &AlgoConstants, child: &mut FlexItem, input
         .resolved_minimum_main_size
         .maybe_max(inputs.transferred_min_size.main(constants.dir))
         .maybe_max(padding_border_axes_sums.main(constants.dir));
-    let hypothetical_inner_size =
-        child.flex_basis.maybe_clamp(Some(hypothetical_inner_min_main), inputs.transferred_max_size.main(constants.dir));
+    let hypothetical_inner_size = child
+        .flex_basis
+        .maybe_clamp(Some(hypothetical_inner_min_main), inputs.transferred_max_size.main(constants.dir));
     let hypothetical_outer_size = hypothetical_inner_size + child.margin.main_axis_sum(constants.dir);
 
     child.hypothetical_inner_size.set_main(constants.dir, hypothetical_inner_size);

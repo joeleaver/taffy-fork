@@ -249,10 +249,8 @@ pub(super) fn calculate_children_base_lines(
                 continue;
             }
 
-            let measured_size_and_baselines = tree.compute_child_layout(
-                child.node,
-                baseline_layout_input(constants, child, node_size, available_space),
-            );
+            let measured_size_and_baselines = tree
+                .compute_child_layout(child.node, baseline_layout_input(constants, child, node_size, available_space));
             set_item_baseline(child, &measured_size_and_baselines);
         }
     }
@@ -279,7 +277,11 @@ fn baseline_layout_input(
         sizing_mode: SizingMode::ContentSize,
         axis: RequestedAxis::Both,
         known_dimensions: Size {
-            width: if constants.is_row { child.target_size.width.into() } else { child.hypothetical_inner_size.width.into() },
+            width: if constants.is_row {
+                child.target_size.width.into()
+            } else {
+                child.hypothetical_inner_size.width.into()
+            },
             height: if constants.is_row {
                 child.hypothetical_inner_size.height.into()
             } else {

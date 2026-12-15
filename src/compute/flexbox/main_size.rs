@@ -382,10 +382,13 @@ fn measured_intrinsic_main_contribution(
 
     // A known cross size is transferred through the item's aspect-ratio
     // and floors the measured content size
-    let transferred_main_size = item
-        .aspect_ratio
-        .zip(child_known_dimensions.cross(dir))
-        .map(|(ratio, cross)| if constants.is_row { cross * ratio } else { cross / ratio });
+    let transferred_main_size = item.aspect_ratio.zip(child_known_dimensions.cross(dir)).map(|(ratio, cross)| {
+        if constants.is_row {
+            cross * ratio
+        } else {
+            cross / ratio
+        }
+    });
 
     let content_main_size =
         measured_main_size.maybe_max(transferred_main_size) + item.margin.main_axis_sum(constants.dir);
