@@ -3,7 +3,8 @@
 //!
 //! RINCH (#3177): `calculate_flex_item` is on the recursion path of nested flex containers, so it
 //! is a spine: the item's inputs and its placement are found in helpers that return before and
-//! run after its layout. Split out of `flexbox.rs` unchanged (rinch #3595).
+//! run after its layout. Split out of `flexbox.rs` (rinch #3595); those two helpers run once per
+//! item and are `#[inline]`: see `compute`'s "stack per level" note.
 use super::{item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
@@ -45,7 +46,7 @@ fn calculate_flex_item(
 }
 
 /// The inputs an item is laid out with in the final layout pass
-#[inline(never)]
+#[inline]
 fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> LayoutInput {
     let container_size = constants.container_size;
     let node_inner_size = constants.node_inner_size;
@@ -67,7 +68,7 @@ fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> Layout
 /// Places an item laid out in the final layout pass, with `layout_output`: sets its layout and
 /// baseline, moves `total_offset_main` past it, and adds its overflow to `total_overflow_rect`.
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
+#[inline]
 fn place_flex_item(
     tree: &mut impl LayoutFlexboxContainer,
     item: &mut FlexItem,

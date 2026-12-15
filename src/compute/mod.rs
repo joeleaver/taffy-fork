@@ -28,13 +28,15 @@
 //! helpers that return before, or run after, the call into the level below.
 //!
 //! - Block's in-flow and float hand-off helpers and flex's base size, hypothetical cross size,
-//!   intrinsic contribution and absolute-child helpers run **once per item** (per child of the
+//!   intrinsic contribution, absolute-child and final-layout (`final_item_layout_input`,
+//!   `place_flex_item`; rinch #3595) helpers run **once per item** (per child of the
 //!   container) and are `#[inline]` (rinch #3566). A debug build never inlines them, so their
 //!   locals get no slot in the spine's debug frame, which is where the stack goes; a release
 //!   build inlines them, which saves a call per item and, measured, does not grow the spine's
 //!   release frame. The other per-item helpers (grid's, block's absolutely positioned and float
-//!   layout, flex's final layout) are still `#[inline(never)]`: inlining them is not measured,
-//!   and a helper becomes `#[inline]` only once its release frame is.
+//!   layout) are still `#[inline(never)]`: inlining them is not measured, and a helper becomes
+//!   `#[inline]` only once its release frame is. Inlining flex's final-layout helpers ran
+//!   0.41-0.55% fewer instructions on rinch's relayout benchmarks, with no level's frame larger.
 //! - A helper is `#[inline(never)]` when a release build would otherwise fold large locals into
 //!   a spine's frame: [`compute_block_layout`]'s content-based width and hidden children (1,088
 //!   bytes a level in `compute_inner` when inlined, 560 without), its in-flow children's final
