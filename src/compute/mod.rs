@@ -40,8 +40,9 @@
 //!   `measure_item_size` and `lay_out_item`, and block's floated-child `float_item_input` and
 //!   `place_float_item`, make a release level of nested grids 55 bytes and of nested floats 48
 //!   bytes smaller when inlined, but the instruction change on rinch's grid and table
-//!   benchmarks moved with unrelated rinch code: the 430-card grid ran 0.34% fewer on one base
-//!   and 0.21% more on the next. Grid's `place_grid_item` (a grid level 6% larger),
+//!   benchmarks moved with unrelated rinch code: with these and `place_grid_item` inlined, the
+//!   430-card grid ran 0.34% fewer on one base and 0.21% more on the next, and the float
+//!   helpers alone, which it never calls, moved it 0.51%. Grid's `place_grid_item` alone (a grid level 6% larger),
 //!   `resolve_grid_item` (13.6% larger), block's `float_avoiding_placement` (a block level 8%
 //!   larger) and the absolutely positioned child's `resolve_absolute_child`,
 //!   `fill_size_from_insets`, `measured_absolute_child_size` and `place_absolute_child` (an
