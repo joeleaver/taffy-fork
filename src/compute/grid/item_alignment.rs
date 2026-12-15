@@ -455,7 +455,7 @@ fn resolve_grid_item(
 /// Align a laid out grid item within its grid area, and set its final layout; returns its
 /// contribution to the container's scrollable overflow, its y position and its height
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
+#[inline]
 fn place_grid_item(
     tree: &mut impl LayoutGridContainer,
     node: NodeId,
@@ -556,7 +556,7 @@ fn place_grid_item(
 
 /// Measure a grid item in both axes (its own function, so that the tree's measuring code is on
 /// the stack only while it measures)
-#[inline(never)]
+#[inline]
 fn measure_item_size_both(
     tree: &mut impl LayoutGridContainer,
     node: NodeId,
@@ -575,7 +575,7 @@ fn measure_item_size_both(
 }
 
 /// Measure a grid item in one axis (see [`measure_item_size_both`])
-#[inline(never)]
+#[inline]
 fn measure_item_size(
     tree: &mut impl LayoutGridContainer,
     node: NodeId,
@@ -596,7 +596,7 @@ fn measure_item_size(
 }
 
 /// Lay a grid item out at its final size (see [`measure_item_size_both`])
-#[inline(never)]
+#[inline]
 fn lay_out_item(
     tree: &mut impl LayoutGridContainer,
     node: NodeId,

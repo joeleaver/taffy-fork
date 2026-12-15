@@ -34,7 +34,7 @@ pub(super) fn lay_out_float_item(
 }
 
 /// A floated child's layout input, and its margins (auto margins as zero)
-#[inline(never)]
+#[inline]
 fn float_item_input(tree: &impl LayoutBlockContainer, item: &BlockItem, c: &FlowContainer) -> (LayoutInput, Rect<f32>) {
     let (_, item_non_auto_margin) = item_margins(tree, item, c.container_inner_width);
     let item_non_auto_x_margin_sum = item_non_auto_margin.horizontal_axis_sum();
@@ -74,7 +74,7 @@ fn float_item_input(tree: &impl LayoutBlockContainer, item: &BlockItem, c: &Flow
 }
 
 /// Place a floated child once laid out, or leave it for the leaf right after it to place
-#[inline(never)]
+#[inline]
 #[allow(clippy::too_many_arguments)]
 fn place_float_item(
     item: &mut BlockItem,
