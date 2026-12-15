@@ -75,6 +75,10 @@ enum FlexBasis {
 ///   When determining the flex base size, the item’s min and max main sizes are ignored (no clamping occurs).
 ///   Furthermore, the sizing calculations that floor the content box size at zero when applying box-sizing are also ignored.
 ///   (For example, an item with a specified size of zero, positive padding, and box-sizing: border-box will have an outer flex base size of zero—and hence a negative inner flex base size.)
+///
+/// RINCH (rinch #3623): `#[inline(never)]`: it lays children out and has one caller, the spine,
+/// which would carry its frame on every level if it were inlined (`compute`'s "stack per level").
+#[inline(never)]
 pub(super) fn determine_flex_base_size(
     tree: &mut impl LayoutFlexboxContainer,
     constants: &AlgoConstants,

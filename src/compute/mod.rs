@@ -53,9 +53,11 @@
 //!   bytes a level in `compute_inner` when inlined, 560 without), its in-flow children's final
 //!   layout (inlined, it puts its frame on the path of absolutely positioned and floated children
 //!   too; rinch #3595), the absolutely positioned children's layout of block and flexbox (one
-//!   caller each, the spine: inlined, flexbox's put 920 bytes on every flex level, 1,087 → 1,791
-//!   bytes a level, with no absolutely positioned child anywhere; rinch #3623), and the helpers
-//!   that run once per container. Whether the optimizer inlines
+//!   caller each, the spine: inlined, flexbox's put 920 bytes on every flex level, 1,775 to 1,919
+//!   bytes a level instead of 1,087, with no absolutely positioned child anywhere; rinch #3623),
+//!   and the other helpers that run once per container and lay children out (flexbox's base
+//!   size, container main size, hypothetical cross size and baselines, block's content-based
+//!   width; rinch #3623). Whether the optimizer inlines
 //!   a helper with no attribute can change with an unrelated move between modules, so a helper
 //!   whose inlining matters to the stack says so.
 //!

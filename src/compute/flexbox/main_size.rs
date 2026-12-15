@@ -18,6 +18,10 @@ use crate::util::sys::{new_vec_with_capacity, Vec};
 use crate::util::MaybeMath;
 
 /// Determine the container's main size (if not already known)
+///
+/// RINCH (rinch #3623): `#[inline(never)]`: it lays children out and has one caller, the spine,
+/// which would carry its frame on every level if it were inlined (`compute`'s "stack per level").
+#[inline(never)]
 pub(super) fn determine_container_main_size(
     tree: &mut impl LayoutFlexboxContainer,
     available_space: Size<AvailableSpace>,
