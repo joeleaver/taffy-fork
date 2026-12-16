@@ -24,7 +24,7 @@ fn sized(width: f32, height: f32) -> Style {
 /// `grid_width` (one auto column, holding a 40x10 box) with
 /// `fill_max_content` set to `flag`. Returns the float's and the grid's
 /// widths.
-fn float_around_grid(grid_width: Dimension, max_width: LengthPercentageAuto, flag: bool) -> (f32, f32) {
+fn float_around_grid(grid_width: Dimension, max_width: Dimension, flag: bool) -> (f32, f32) {
     let mut tree: TaffyTree<()> = TaffyTree::new();
     let content = tree.new_leaf(sized(40.0, 10.0)).unwrap();
     let grid = tree
