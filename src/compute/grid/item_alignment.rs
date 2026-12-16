@@ -185,17 +185,22 @@ pub(super) fn align_and_position_item(
     // measured and laid out in the room its insets and margins leave in its area. Its measured
     // size is clamped by its min and max before it is laid out, so that its content is laid out
     // in the box it gets: a `min-height: stretch` box is laid out at its area's height, which
-    // its own layout cannot find, not at its content's and grown after (rinch #3844).
+    // its own layout cannot find, not at its content's and grown after (rinch #3844). A table's
+    // measured height is its wrapper's, captions included, and it applies its own min and max to
+    // its table box, so that height is not clamped again (as in the block container).
     let size = if item.position == Position::Absolute && (width.is_none() || height.is_none()) {
-        measure_item_size_both(
+        let measured = measure_item_size_both(
             tree,
             node,
             Size { width, height },
             item.grid_area_size.map(Option::Some),
             item.item_room.map(AvailableSpace::Definite),
-        )
-        .maybe_clamp(min_size, max_size)
-        .map(Some)
+        );
+        let clamped = measured.maybe_clamp(min_size, max_size);
+        Size {
+            width: Some(clamped.width),
+            height: Some(if height_is_outer { measured.height } else { clamped.height }),
+        }
     } else {
         Size { width, height }
     };
