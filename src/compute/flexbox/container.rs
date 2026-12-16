@@ -68,12 +68,8 @@ pub(super) fn resolve_container_sizing(
         )
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
-    let (min_size, max_size) = with_own_stretch(
-        (min_size, max_size),
-        (style.min_size(), style.max_size()),
-        parent_size,
-        style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis)).sum_axes(),
-    );
+    let (min_size, max_size) =
+        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
     let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()

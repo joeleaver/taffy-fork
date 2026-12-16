@@ -544,3 +544,111 @@ fn an_absolute_box_min_and_max_width() {
         }
     }
 }
+
+/// A shrink-to-fit absolute box in a 150px containing block, around a block child with the
+/// `min-width`: in an intrinsic contribution `stretch` is `auto`, so a 50px child keeps the box
+/// 50 wide, and `fit-content` is measured in the room the box is measured in (Chrome 159).
+#[test]
+fn a_min_width_inside_a_shrink_to_fit_box() {
+    fn build(tree: &mut TaffyTree<()>, k: Dimension, content: NodeId) -> (NodeId, NodeId) {
+        let child = tree
+            .new_with_children(
+                block(Style { min_size: Size { width: k, height: auto() }, ..Default::default() }),
+                &[content],
+            )
+            .unwrap();
+        let abs = tree
+            .new_with_children(block(Style { position: Position::Absolute, ..Default::default() }), &[child])
+            .unwrap();
+        let cb = tree
+            .new_with_children(
+                block(Style { size: Size { width: length(150.0), height: length(300.0) }, ..Default::default() }),
+                &[abs],
+            )
+            .unwrap();
+        (cb, abs)
+    }
+    check(
+        "a 50px child",
+        |tree, k| {
+            let content = tree
+                .new_leaf(block(Style {
+                    size: Size { width: length(50.0), height: length(10.0) },
+                    ..Default::default()
+                }))
+                .unwrap();
+            build(tree, k, content)
+        },
+        [(50.0, 10.0); 5],
+    );
+    check(
+        "a wrapping child",
+        |tree, k| {
+            let content = wrap(tree);
+            build(tree, k, content)
+        },
+        [(150.0, 40.0), (150.0, 40.0), (200.0, 20.0), (150.0, 40.0), (150.0, 40.0)],
+    );
+}
+
+/// An absolutely positioned box's own `min-height`/`min-width: stretch` fills its containing
+/// block less its insets, whatever lays its content out (Chrome 159, an 800x300 block).
+#[test]
+fn an_absolute_box_min_stretch_less_its_insets() {
+    check(
+        "block, top 10, min-height",
+        |tree, k| {
+            let content = tall(tree, 20.0);
+            let abs = tree
+                .new_with_children(
+                    block(Style {
+                        position: Position::Absolute,
+                        inset: Rect { left: auto(), right: auto(), top: length(10.0), bottom: auto() },
+                        min_size: Size { width: auto(), height: k },
+                        ..Default::default()
+                    }),
+                    &[content],
+                )
+                .unwrap();
+            let cb = tree
+                .new_with_children(
+                    block(Style { size: Size { width: length(800.0), height: length(300.0) }, ..Default::default() }),
+                    &[abs],
+                )
+                .unwrap();
+            (cb, abs)
+        },
+        [(0.0, 20.0), (0.0, 20.0), (0.0, 20.0), (0.0, 20.0), (0.0, 290.0)],
+    );
+    check(
+        "grid, left 5, top 10, min-width and min-height",
+        |tree, k| {
+            let content = tree
+                .new_leaf(block(Style {
+                    size: Size { width: length(30.0), height: length(20.0) },
+                    ..Default::default()
+                }))
+                .unwrap();
+            let abs = tree
+                .new_with_children(
+                    Style {
+                        display: Display::Grid,
+                        position: Position::Absolute,
+                        inset: Rect { left: length(5.0), right: auto(), top: length(10.0), bottom: auto() },
+                        min_size: Size { width: k, height: k },
+                        ..Default::default()
+                    },
+                    &[content],
+                )
+                .unwrap();
+            let cb = tree
+                .new_with_children(
+                    block(Style { size: Size { width: length(800.0), height: length(300.0) }, ..Default::default() }),
+                    &[abs],
+                )
+                .unwrap();
+            (cb, abs)
+        },
+        [(30.0, 20.0), (30.0, 20.0), (30.0, 20.0), (30.0, 20.0), (795.0, 290.0)],
+    );
+}

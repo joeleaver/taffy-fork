@@ -57,7 +57,10 @@ pub(super) fn determine_content_based_container_width(
 }
 
 /// RINCH (rinch #1275): an item's contribution `width` clamped by its `min-width`/`max-width`
-/// sizing keywords, under the constraint the container is sized under
+/// sizing keywords, under the constraint the container is sized under. `stretch` is no
+/// constraint here: in an intrinsic size contribution it is `auto` (css-sizing-4 §3.1; Chrome
+/// 159 sizes a shrink-to-fit box around a `min-width: stretch` child at the child's content),
+/// and `fit-content` is measured in the room the container is measured in.
 fn clamp_by_min_max_keywords(
     tree: &mut impl LayoutBlockContainer,
     item: &BlockItem,
@@ -76,7 +79,7 @@ fn clamp_by_min_max_keywords(
         None,
         Size::NONE,
         Size { width: room, height: AvailableSpace::MinContent },
-        room.into_option(),
+        None,
         true,
         (item.min_size, item.max_size),
     );

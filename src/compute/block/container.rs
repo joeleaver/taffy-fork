@@ -82,12 +82,8 @@ pub(super) fn resolve_block_sizing(
         )
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
-    let (min_size, max_size) = with_own_stretch(
-        (min_size, max_size),
-        (style.min_size(), style.max_size()),
-        parent_size,
-        style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis)).sum_axes(),
-    );
+    let (min_size, max_size) =
+        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
     let style_ratio_floor = style.ratio_height_is_content_floor();
     let style_height_is_auto =
         style.size().height.maybe_resolve(parent_size.height, |val, basis| tree.calc(val, basis)).is_none();
@@ -268,12 +264,8 @@ pub(super) fn inner_setup(
         )
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
-    let (min_size, max_size) = with_own_stretch(
-        (min_size, max_size),
-        (style.min_size(), style.max_size()),
-        parent_size,
-        style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis)).sum_axes(),
-    );
+    let (min_size, max_size) =
+        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
 
     // css-sizing-4: a definite size in one axis transfers through `aspect-ratio`
     // to make the other definite. Deriving it from `known_dimensions` self-gates

@@ -61,12 +61,8 @@ where
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
             // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
-            let (style_min_size, style_max_size) = with_own_stretch(
-                (style_min_size, style_max_size),
-                (style.min_size(), style.max_size()),
-                parent_size,
-                style.margin().resolve_or_zero(parent_size.width, &resolve_calc_value).sum_axes(),
-            );
+            let (style_min_size, style_max_size) =
+                with_own_stretch((style_min_size, style_max_size), &style, parent_size, &resolve_calc_value);
 
             // RINCH (#1562): a known height that is the ratio's from the known width is only a
             // floor under the content here (see `Size::height_is_ratio_of_width`).

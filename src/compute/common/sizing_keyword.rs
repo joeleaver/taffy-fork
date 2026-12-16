@@ -1,9 +1,10 @@
 //! Shared resolution logic for sizing keywords (`min-content`, `max-content`, `fit-content`,
 //! `fit-content(...)`, and `stretch`) on the `width`/`height` style properties
 use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
-use crate::style::AvailableSpace;
+use crate::style::{AvailableSpace, CoreStyle, Position};
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
+use crate::util::ResolveOrZero;
 use crate::{CompactLength, Dimension};
 
 /// How a sizing keyword resolves to a used size
@@ -197,19 +198,30 @@ pub(crate) fn resolve_absolute_min_max_keywords(
 }
 
 /// RINCH (rinch #1275): a node's own resolved `min_size` and `max_size` with a `stretch` in them
-/// resolved: its containing block's size (`parent_size`) less its own margins (`margin`, their
-/// sums), its border box filling that block in the axis. A layout algorithm resolves the node's
-/// other sizing keywords where it sizes the node; `stretch` needs no measuring, and a node whose
-/// own content sets its size (an `auto` height in a block container) is held by it only here.
+/// resolved: its containing block's size (`parent_size`) less its own margins, and for an
+/// absolutely positioned node its insets too (an `auto` inset is 0), its border box filling what
+/// is left in the axis. A layout algorithm resolves the node's other sizing keywords where it
+/// sizes the node; `stretch` needs no measuring, and a node whose own content sets its size (an
+/// `auto` height in a block container) is held by it only here. A node with no `stretch` min or
+/// max (nearly every node) resolves nothing.
 #[inline]
 pub(crate) fn with_own_stretch(
     (mut min_size, mut max_size): (Size<Option<f32>>, Size<Option<f32>>),
-    (min_style, max_style): (Size<Dimension>, Size<Dimension>),
+    style: &impl CoreStyle,
     parent_size: Size<Option<f32>>,
-    margin: Size<f32>,
+    calc: &dyn Fn(*const (), f32) -> f32,
 ) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let (min_style, max_style) = (style.min_size(), style.max_size());
+    let any = |s: Size<Dimension>| s.width.is_stretch() || s.height.is_stretch();
+    if !any(min_style) && !any(max_style) {
+        return (min_size, max_size);
+    }
+    let mut taken = style.margin().resolve_or_zero(parent_size.width, calc).sum_axes();
+    if style.position() == Position::Absolute {
+        taken = taken + style.inset().resolve_or_zero(parent_size, calc).sum_axes();
+    }
     for axis in [AbsoluteAxis::Horizontal, AbsoluteAxis::Vertical] {
-        let stretch = || parent_size.get_abs(axis).map(|size| (size - margin.get_abs(axis)).max(0.0));
+        let stretch = || parent_size.get_abs(axis).map(|size| (size - taken.get_abs(axis)).max(0.0));
         if min_style.get_abs(axis).is_stretch() {
             min_size.set_abs(axis, stretch());
         }
