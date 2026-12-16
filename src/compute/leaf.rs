@@ -1,7 +1,7 @@
 //! Computes size using styles and measure functions
 
-#[cfg(feature = "content_size")]
 use crate::compute::common::sizing_keyword::with_own_stretch;
+#[cfg(feature = "content_size")]
 use crate::geometry::Rect;
 use crate::geometry::Size;
 use crate::style::{AvailableSpace, Overflow, Position};

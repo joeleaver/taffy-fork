@@ -446,3 +446,61 @@ fn a_float_min_and_max_width() {
         [(300.0, 20.0), (100.0, 40.0), (200.0, 20.0), (150.0, 40.0), (150.0, 40.0)],
     );
 }
+
+/// A root block, laid out in an 800px viewport: nothing above it resolves its keywords, so
+/// `compute_root_layout` does (rinch lays an atomic inline out as a root). Chrome 159, a block
+/// in an 800px containing block.
+#[test]
+fn a_root_block_max_width() {
+    check(
+        "root block in 800, max-width",
+        |tree, k| {
+            let content = wrap(tree);
+            let root = tree
+                .new_with_children(
+                    block(Style { max_size: Size { width: k, height: auto() }, ..Default::default() }),
+                    &[content],
+                )
+                .unwrap();
+            (root, root)
+        },
+        [(800.0, 20.0), (100.0, 40.0), (200.0, 20.0), (200.0, 20.0), (800.0, 20.0)],
+    );
+}
+
+/// rinch #3820, the reported case: a 200px grid of four `1fr` rows, #a spanning two with
+/// `min-height: min-content` over 150px of content, #b spanning the other two. Chrome 159:
+/// #a is 150 tall (it overflows its 100px area), #b stays at y 100, 100 tall; the rows do not
+/// grow (a `min-height: 150px` would grow them: #a 150, #b at 150, 50 tall).
+#[test]
+fn the_reported_grid() {
+    let mut tree = TaffyTree::new();
+    let content = tall(&mut tree, 150.0);
+    let a = tree
+        .new_with_children(
+            block(Style {
+                grid_row: Line { start: line(1), end: span(2) },
+                min_size: Size { width: auto(), height: Dimension::min_content() },
+                ..Default::default()
+            }),
+            &[content],
+        )
+        .unwrap();
+    let b =
+        tree.new_leaf(block(Style { grid_row: Line { start: line(3), end: span(2) }, ..Default::default() })).unwrap();
+    let grid = tree
+        .new_with_children(
+            Style {
+                display: Display::Grid,
+                grid_template_rows: vec![fr(1.0), fr(1.0), fr(1.0), fr(1.0)],
+                size: Size { width: length(200.0), height: length(200.0) },
+                ..Default::default()
+            },
+            &[a, b],
+        )
+        .unwrap();
+    tree.compute_layout(grid, Size { width: length(800.0), height: length(600.0) }).unwrap();
+    let (a, b) = (tree.layout(a).unwrap(), tree.layout(b).unwrap());
+    assert_eq!((a.location.y, a.size.height), (0.0, 150.0), "#a");
+    assert_eq!((b.location.y, b.size.height), (100.0, 100.0), "#b");
+}
