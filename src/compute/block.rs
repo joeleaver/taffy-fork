@@ -20,6 +20,7 @@ mod context;
 mod float_items;
 mod in_flow;
 mod intrinsic;
+mod min_max_keywords;
 
 use absolute::perform_absolute_layout_on_absolute_children;
 use intrinsic::determine_content_based_container_width;
@@ -30,7 +31,7 @@ use crate::{Clear, Float};
 pub use context::PendingFloat;
 pub use context::{BlockContext, BlockFormattingContext};
 
-use super::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+use super::common::sizing_keyword::{has_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution};
 
 /// Per-child data that is accumulated and modified over the course of the layout algorithm
 struct BlockItem {
@@ -81,6 +82,10 @@ struct BlockItem {
 
     /// The base size of this item
     size: Size<Option<f32>>,
+    /// RINCH (rinch #1275): whether a `min-*` or `max-*` of the item is a sizing keyword, which
+    /// `min_size` and `max_size` hold as no constraint; it is resolved where the item is sized
+    /// ([`min_max_keywords::with_min_max_keywords`])
+    min_max_keywords: bool,
     /// The minimum allowable size of this item
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
@@ -445,6 +450,7 @@ fn generate_item_list(
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
+                min_max_keywords: has_min_max_keyword(child_style.min_size(), child_style.max_size()),
                 min_size: child_style
                     .min_size()
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))

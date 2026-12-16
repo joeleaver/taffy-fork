@@ -12,11 +12,12 @@ mod place;
 
 #[cfg(feature = "float_layout")]
 use super::float_items::lay_out_float_item;
+use super::min_max_keywords::with_min_max_keywords;
 #[cfg(feature = "float_layout")]
 use super::PendingFloat;
 use super::{justify_shift, resolve_stretch_height, BlockContext, BlockItem};
 use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{AvailableSpace, Overflow, Position};
 use crate::tree::{CollapsibleMarginSet, LayoutInput, LayoutOutput, LayoutPartialTreeExt, RunMode, SizingMode};
 use crate::util::sys::f32_max;
@@ -365,6 +366,19 @@ fn float_avoiding_placement(
             let slot = block_ctx.find_bfc_slot(min_y, x_margins, c.direction, item.clear, slot_segment);
             let Some(segment_id) = slot.segment_id else { break slot };
             let stretch_width = slot.stretch_width.max(min_auto_width);
+            // RINCH (rinch #1275): a `min-width`/`max-width` sizing keyword, in this slot's room
+            let (min_size, max_size) = with_min_max_keywords(
+                tree,
+                item,
+                AbsoluteAxis::Horizontal,
+                None,
+                c.parent_size,
+                c.available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
+                Some(stretch_width),
+                true,
+                (item.min_size, item.max_size),
+            );
+            let (min_width, max_width) = (min_size.width, max_size.width);
             // The border box width the item will have in this slot, found as it
             // is laid out below. A table or a replaced element sizes itself in the
             // slot, declared width or not (a table to at least its min-content
@@ -395,7 +409,7 @@ fn float_avoiding_placement(
                     None => stretch_width,
                 },
             }
-            .maybe_clamp(item.min_size.width, item.max_size.width);
+            .maybe_clamp(min_width, max_width);
             if width <= slot.border_width + 0.001 {
                 break slot;
             }
@@ -496,18 +510,41 @@ fn in_flow_item_input(
             item_non_auto_margin.vertical_axis_sum(),
         );
 
-        item.size
-            .map_width(|width| {
-                Some(
-                    width
-                        .or(keyword_width)
-                        .unwrap_or(stretch_width)
-                        .maybe_clamp(item.min_size.width, item.max_size.width),
-                )
-            })
-            .map_height(|height| height.or(keyword_height))
-            .maybe_clamp(item.min_size, item.max_size)
-            .map_height(|height| if item.resolves_own_height { None } else { height })
+        // RINCH (rinch #1275): the item's `min-*`/`max-*` sizing keywords, its width ones in the
+        // room it stretches to, then its height ones at the width they give it
+        let sizes = with_min_max_keywords(
+            tree,
+            item,
+            AbsoluteAxis::Horizontal,
+            None,
+            c.parent_size,
+            c.available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
+            Some(stretch_width),
+            true,
+            (item.min_size, item.max_size),
+        );
+        let width =
+            item.size.width.or(keyword_width).unwrap_or(stretch_width).maybe_clamp(sizes.0.width, sizes.1.width);
+        let height = item.size.height.or(keyword_height);
+        let (min_size, max_size) = with_min_max_keywords(
+            tree,
+            item,
+            AbsoluteAxis::Vertical,
+            Some(width),
+            c.parent_size,
+            c.available_space.map_width(|_| AvailableSpace::Definite(width)),
+            c.container_percentage_resolution_height.maybe_sub(item_non_auto_margin.vertical_axis_sum()),
+            height.is_some(),
+            sizes,
+        );
+
+        Size { width: Some(width), height }.maybe_clamp(min_size, max_size).map_height(|height| {
+            if item.resolves_own_height {
+                None
+            } else {
+                height
+            }
+        })
     };
 
     //

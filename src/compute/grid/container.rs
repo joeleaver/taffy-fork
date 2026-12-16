@@ -16,6 +16,7 @@ use super::track_sizing::{determine_if_item_crosses_flexible_or_intrinsic_tracks
 use super::types::GridLineNames;
 use super::types::{CellOccupancyMatrix, GridItem, GridTrack, NamedLineResolver, TrackCounts};
 use super::MAX_GRID_TRACKS;
+use crate::compute::common::sizing_keyword::with_own_stretch;
 use crate::geometry::{AbsoluteAxis, AbstractAxis, Line, Rect, Size};
 use crate::style::{AvailableSpace, Overflow, Position};
 use crate::tree::{LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, RunMode, SizingMode};
@@ -142,6 +143,9 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
             aspect_ratio,
         )
         .maybe_add(box_sizing_adjustment);
+    // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
+    let (min_size, max_size) =
+        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
     let mut preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()

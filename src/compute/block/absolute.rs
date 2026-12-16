@@ -7,8 +7,10 @@
 use super::{static_aligned_x, BlockItem};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
-use crate::compute::common::sizing_keyword::resolve_absolute_sizing_keywords;
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::compute::common::sizing_keyword::{
+    has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords,
+};
+use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{AvailableSpace, CoreStyle, Overflow, Position};
 use crate::tree::{Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
@@ -30,6 +32,10 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
 
     for item in items.iter().filter(|item| item.position == Position::Absolute) {
         let Some(mut child) = resolve_absolute_child(tree, item.node_id, area_size) else { continue };
+        // RINCH (rinch #1275): `min-width`/`max-width` sizing keywords, before anything is clamped
+        if let Some(styles) = child.min_max_style {
+            resolve_min_max_keywords(tree, item.node_id, &mut child, styles, AbsoluteAxis::Horizontal, None, area_size);
+        }
 
         // Resolve any sizing keywords (min-content, max-content, fit-content, fit-content(...),
         // stretch) in the size styles. An explicitly sized axis takes precedence over the
@@ -43,6 +49,12 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
             (Some(width), Some(height)) => Size { width, height },
             _ => measure_absolute_child(tree, item.node_id, &child, area_size),
         };
+        // RINCH (rinch #1275): `min-height`/`max-height` sizing keywords, at the child's width
+        if let Some(styles) = child.min_max_style {
+            let width = unclamped_size.width.maybe_clamp(child.min_size.width, child.max_size.width);
+            let axis = AbsoluteAxis::Vertical;
+            resolve_min_max_keywords(tree, item.node_id, &mut child, styles, axis, Some(width), area_size);
+        }
         let (final_size, height_is_outer) = clamp_absolute_child_size(&child, unclamped_size);
         let layout_output = lay_out_absolute_child(tree, item.node_id, &child, final_size, area_size, height_is_outer);
         place_absolute_child(
@@ -82,6 +94,9 @@ struct AbsoluteChild {
     inset: Rect<Option<f32>>,
     /// The child's `width` and `height`
     size_style: Size<Dimension>,
+    /// RINCH (rinch #1275): the child's `min_size` and `max_size` styles, where one of them is a
+    /// sizing keyword, which `min_size` and `max_size` hold as no constraint until it is resolved
+    min_max_style: Option<(Size<Dimension>, Size<Dimension>)>,
     /// The child's minimum size
     min_size: Size<Option<f32>>,
     /// The child's maximum size
@@ -153,6 +168,8 @@ fn resolve_absolute_child(
         )
         .maybe_add(box_sizing_adjustment);
     let known_dimensions = style_size.maybe_clamp(min_size, max_size);
+    let min_max_style = has_min_max_keyword(child_style.min_size(), child_style.max_size())
+        .then(|| (child_style.min_size(), child_style.max_size()));
     let resolves_own_height = child_style.resolves_own_height();
     let resolves_own_width = child_style.resolves_own_width();
 
@@ -167,6 +184,7 @@ fn resolve_absolute_child(
         box_sizing_adjustment,
         inset: Rect { left, right, top, bottom },
         size_style,
+        min_max_style,
         min_size,
         max_size,
         known_dimensions,
@@ -174,6 +192,33 @@ fn resolve_absolute_child(
         resolves_own_width,
         area_width_less_margins: 0.0,
     })
+}
+
+/// RINCH (rinch #1275): resolve `child`'s min and max size keywords in `axis`
+/// ([`resolve_absolute_min_max_keywords`]), and clamp its known size by them. A height known
+/// only once measured is its content's, which a content keyword is anyway.
+fn resolve_min_max_keywords(
+    tree: &mut impl LayoutBlockContainer,
+    node_id: NodeId,
+    child: &mut AbsoluteChild,
+    styles: (Size<Dimension>, Size<Dimension>),
+    axis: AbsoluteAxis,
+    known_width: Option<f32>,
+    area_size: Size<f32>,
+) {
+    (child.min_size, child.max_size) = resolve_absolute_min_max_keywords(
+        tree,
+        node_id,
+        styles,
+        axis,
+        known_width,
+        area_size,
+        (child.inset, child.margin),
+        child.known_dimensions.get_abs(axis).is_some() || axis == AbsoluteAxis::Horizontal,
+        (child.padding + child.border).sum_axes(),
+        (child.min_size, child.max_size),
+    );
+    child.known_dimensions = child.known_dimensions.maybe_clamp(child.min_size, child.max_size);
 }
 
 /// Resolve the sizing keywords in an absolutely positioned child's size styles into its known

@@ -95,6 +95,8 @@ pub use self::grid::compute_grid_layout;
 #[cfg(feature = "float_layout")]
 pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCalculator};
 
+#[cfg(feature = "block_layout")]
+use self::common::sizing_keyword::resolve_min_max_keyword;
 use crate::geometry::{Line, Point, Size};
 use crate::style::{AvailableSpace, CoreStyle, Overflow};
 use crate::tree::{
@@ -105,6 +107,42 @@ use crate::util::sys::round;
 use crate::util::ResolveOrZero;
 use crate::{CacheTree, MaybeMath, MaybeResolve};
 
+/// RINCH (rinch #1275): a block root's known size (`known`) clamped by its `min-*`/`max-*` sizing
+/// keywords (`styles`, with its margins' sums), resolved in the space it is laid out in: its
+/// width first, then, at that width, its height where it has one (a content keyword on a height
+/// left to its content is that height anyway; a `stretch` floor under it is the root's own,
+/// [`common::sizing_keyword::with_own_stretch`]).
+#[cfg(feature = "block_layout")]
+#[inline(never)]
+fn clamp_root_by_min_max_keywords(
+    tree: &mut impl LayoutPartialTree,
+    root: NodeId,
+    (min_style, max_style, margin): (Size<crate::Dimension>, Size<crate::Dimension>, Size<f32>),
+    available_space: Size<AvailableSpace>,
+    known: Size<Option<f32>>,
+) -> Size<Option<f32>> {
+    use crate::geometry::AbsoluteAxis;
+    let parent_size = available_space.into_options();
+    let stretch = parent_size.maybe_sub(margin);
+    let mut known = known;
+    for axis in [AbsoluteAxis::Horizontal, AbsoluteAxis::Vertical] {
+        if axis == AbsoluteAxis::Vertical && known.height.is_none() {
+            break;
+        }
+        let at = Size { width: known.width, height: None };
+        let mut resolve = |style: crate::Dimension| {
+            if !style.is_sizing_keyword() {
+                return None;
+            }
+            resolve_min_max_keyword(tree, root, style, axis, at, parent_size, available_space, stretch.get_abs(axis))
+        };
+        let (min, max) = (resolve(min_style.get_abs(axis)), resolve(max_style.get_abs(axis)));
+        let size = known.get_abs(axis);
+        known.set_abs(axis, size.map(|size| size.maybe_min(max).maybe_max(min)));
+    }
+    known
+}
+
 /// Compute layout for the root node in the tree
 pub fn compute_root_layout(tree: &mut impl LayoutPartialTree, root: NodeId, available_space: Size<AvailableSpace>) {
     let mut known_dimensions = Size::NONE;
@@ -112,6 +150,8 @@ pub fn compute_root_layout(tree: &mut impl LayoutPartialTree, root: NodeId, avai
     #[cfg(feature = "block_layout")]
     {
         use crate::BoxSizing;
+
+        use self::common::sizing_keyword::has_min_max_keyword;
 
         let parent_size = available_space.into_options();
         let style = tree.get_core_container_style(root);
@@ -167,7 +207,18 @@ pub fn compute_root_layout(tree: &mut impl LayoutPartialTree, root: NodeId, avai
                 .or(available_space_based_size)
                 .maybe_max(padding_border_size);
 
-            known_dimensions = styled_based_known_dimensions;
+            // RINCH (rinch #1275): the root's `min-*`/`max-*` sizing keywords, which nothing above
+            // it resolves
+            let keywords = has_min_max_keyword(style.min_size(), style.max_size())
+                .then(|| (style.min_size(), style.max_size(), margin.sum_axes()));
+            drop(style);
+            known_dimensions = match keywords {
+                Some(keywords) => {
+                    clamp_root_by_min_max_keywords(tree, root, keywords, available_space, styled_based_known_dimensions)
+                        .maybe_max(padding_border_size)
+                }
+                None => styled_based_known_dimensions,
+            };
         }
     }
 

@@ -1,9 +1,10 @@
 //! Shared resolution logic for sizing keywords (`min-content`, `max-content`, `fit-content`,
 //! `fit-content(...)`, and `stretch`) on the `width`/`height` style properties
 use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
-use crate::style::AvailableSpace;
+use crate::style::{AvailableSpace, CoreStyle, Position};
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
+use crate::util::ResolveOrZero;
 use crate::{CompactLength, Dimension};
 
 /// How a sizing keyword resolves to a used size
@@ -45,6 +46,190 @@ pub(crate) fn resolve_sizing_keyword(
         CompactLength::STRETCH_TAG => stretch_size.map(SizingKeywordResolution::Exact),
         _ => None,
     }
+}
+
+/// RINCH (rinch #1275): resolve an item's `min-width`/`max-width`/`min-height`/`max-height` in
+/// `axis` when it is a sizing keyword, to the border-box size it stands for (css-sizing-3 §3.1,
+/// css-sizing-4 §4):
+///
+/// - `min-content` and `max-content` are the item measured under that constraint. In the block
+///   axis both are the item's content height at its width (`known_dimensions` in the other axis).
+/// - `fit-content` is the item measured in `stretch_size`, or, where that is indefinite, under
+///   the constraint `available_space` puts it under (an intrinsic sizing pass).
+///   `fit-content(<length-percentage>)` is measured in that length.
+/// - `stretch` is `stretch_size`; where that is indefinite it is no constraint, as `auto`/`none`.
+///
+/// The item is measured in [`SizingMode::ContentSize`], so its own `width`/`height` does not
+/// stand in for the size of its content: a `height: 10px; min-height: min-content` box holding
+/// 40px of content is 40 tall, in Chrome 159 too.
+///
+/// Returns `None` when `style` is not a sizing keyword, which the caller resolves as a length,
+/// percentage or `auto` as before.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_min_max_keyword(
+    tree: &mut impl LayoutPartialTree,
+    node: NodeId,
+    style: Dimension,
+    axis: AbsoluteAxis,
+    known_dimensions: Size<Option<f32>>,
+    parent_size: Size<Option<f32>>,
+    available_space: Size<AvailableSpace>,
+    stretch_size: Option<f32>,
+) -> Option<f32> {
+    let available = match style.tag() {
+        CompactLength::MIN_CONTENT_TAG => AvailableSpace::MinContent,
+        CompactLength::MAX_CONTENT_TAG => AvailableSpace::MaxContent,
+        CompactLength::FIT_CONTENT_KEYWORD_TAG => {
+            stretch_size.map(AvailableSpace::Definite).unwrap_or(available_space.get_abs(axis))
+        }
+        CompactLength::FIT_CONTENT_PX_TAG => AvailableSpace::Definite(style.value()),
+        CompactLength::FIT_CONTENT_PERCENT_TAG => AvailableSpace::Definite(parent_size.get_abs(axis)? * style.value()),
+        CompactLength::STRETCH_TAG => return stretch_size.map(|size| f32_max(size, 0.0)),
+        _ => return None,
+    };
+    let (known_dimensions, available_space) = match axis {
+        AbsoluteAxis::Horizontal => (
+            Size { width: None, height: known_dimensions.height },
+            Size { width: available, height: available_space.height },
+        ),
+        AbsoluteAxis::Vertical => (
+            Size { width: known_dimensions.width, height: None },
+            Size {
+                width: known_dimensions.width.map(AvailableSpace::Definite).unwrap_or(available_space.width),
+                height: available,
+            },
+        ),
+    };
+    Some(tree.measure_child_size(
+        node,
+        known_dimensions,
+        parent_size,
+        available_space,
+        SizingMode::ContentSize,
+        axis,
+        Line::FALSE,
+    ))
+}
+
+/// RINCH (rinch #1275): whether any of `min` and `max` is a sizing keyword, which
+/// [`resolve_min_max_keyword`] resolves. A layout algorithm asks this once per item, so that an
+/// item without one (nearly every item) is not measured or looked at again.
+#[inline]
+pub(crate) fn has_min_max_keyword(min: Size<Dimension>, max: Size<Dimension>) -> bool {
+    min.width.is_sizing_keyword()
+        || min.height.is_sizing_keyword()
+        || max.width.is_sizing_keyword()
+        || max.height.is_sizing_keyword()
+}
+
+/// RINCH (rinch #1275): `sizes`, a child's min and max size, with its `min-*`/`max-*` sizing
+/// keywords (`styles`) in `axis` resolved into them by [`resolve_min_max_keyword`], at
+/// `known_width` in the block axis. Where `measure_content` is false only a `stretch` is
+/// resolved: the child's size in that axis is its content's, which a content keyword is anyway.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn resolve_min_max_keywords_in_axis(
+    tree: &mut impl LayoutPartialTree,
+    node: NodeId,
+    (min_style, max_style): (Size<Dimension>, Size<Dimension>),
+    axis: AbsoluteAxis,
+    known_width: Option<f32>,
+    parent_size: Size<Option<f32>>,
+    available_space: Size<AvailableSpace>,
+    stretch: Option<f32>,
+    measure_content: bool,
+    (mut min_size, mut max_size): (Size<Option<f32>>, Size<Option<f32>>),
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let (min_style, max_style) = (min_style.get_abs(axis), max_style.get_abs(axis));
+    let mut resolve = |style: Dimension| {
+        if !measure_content && !style.is_stretch() {
+            return None;
+        }
+        let known = Size { width: known_width, height: None };
+        resolve_min_max_keyword(tree, node, style, axis, known, parent_size, available_space, stretch)
+    };
+    if min_style.is_sizing_keyword() {
+        min_size.set_abs(axis, resolve(min_style));
+    }
+    if max_style.is_sizing_keyword() {
+        max_size.set_abs(axis, resolve(max_style));
+    }
+    (min_size, max_size)
+}
+
+/// RINCH (rinch #1275): an absolutely positioned child's min and max size (`sizes`) with its
+/// sizing keywords in `axis` resolved ([`resolve_min_max_keywords_in_axis`]) against its
+/// containing block `area_size` less its insets and margins, its min size never under its
+/// padding and border.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_absolute_min_max_keywords(
+    tree: &mut impl LayoutPartialTree,
+    node: NodeId,
+    styles: (Size<Dimension>, Size<Dimension>),
+    axis: AbsoluteAxis,
+    known_width: Option<f32>,
+    area_size: Size<f32>,
+    (inset, margin): (Rect<Option<f32>>, Rect<Option<f32>>),
+    measure_content: bool,
+    padding_border: Size<f32>,
+    sizes: (Size<Option<f32>>, Size<Option<f32>>),
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let room = |size: f32, a: Option<f32>, b: Option<f32>, c: Option<f32>, d: Option<f32>| {
+        f32_max(size - a.unwrap_or(0.0) - b.unwrap_or(0.0) - c.unwrap_or(0.0) - d.unwrap_or(0.0), 0.0)
+    };
+    let stretch = Size {
+        width: room(area_size.width, inset.left, inset.right, margin.left, margin.right),
+        height: room(area_size.height, inset.top, inset.bottom, margin.top, margin.bottom),
+    };
+    let (mut min_size, max_size) = resolve_min_max_keywords_in_axis(
+        tree,
+        node,
+        styles,
+        axis,
+        known_width,
+        area_size.map(Some),
+        stretch.map(AvailableSpace::Definite),
+        Some(stretch.get_abs(axis)),
+        measure_content,
+        sizes,
+    );
+    min_size.set_abs(axis, Some(min_size.get_abs(axis).unwrap_or(0.0).max(padding_border.get_abs(axis))));
+    (min_size, max_size)
+}
+
+/// RINCH (rinch #1275): a node's own resolved `min_size` and `max_size` with a `stretch` in them
+/// resolved: its containing block's size (`parent_size`) less its own margins, and for an
+/// absolutely positioned node its insets too (an `auto` inset is 0), its border box filling what
+/// is left in the axis. A layout algorithm resolves the node's other sizing keywords where it
+/// sizes the node; `stretch` needs no measuring, and a node whose own content sets its size (an
+/// `auto` height in a block container) is held by it only here. A node with no `stretch` min or
+/// max (nearly every node) resolves nothing.
+#[inline]
+pub(crate) fn with_own_stretch(
+    (mut min_size, mut max_size): (Size<Option<f32>>, Size<Option<f32>>),
+    style: &impl CoreStyle,
+    parent_size: Size<Option<f32>>,
+    calc: &dyn Fn(*const (), f32) -> f32,
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let (min_style, max_style) = (style.min_size(), style.max_size());
+    let any = |s: Size<Dimension>| s.width.is_stretch() || s.height.is_stretch();
+    if !any(min_style) && !any(max_style) {
+        return (min_size, max_size);
+    }
+    let mut taken = style.margin().resolve_or_zero(parent_size.width, calc).sum_axes();
+    if style.position() == Position::Absolute {
+        taken = taken + style.inset().resolve_or_zero(parent_size, calc).sum_axes();
+    }
+    for axis in [AbsoluteAxis::Horizontal, AbsoluteAxis::Vertical] {
+        let stretch = || parent_size.get_abs(axis).map(|size| (size - taken.get_abs(axis)).max(0.0));
+        if min_style.get_abs(axis).is_stretch() {
+            min_size.set_abs(axis, stretch());
+        }
+        if max_style.get_abs(axis).is_stretch() {
+            max_size.set_abs(axis, stretch());
+        }
+    }
+    (min_size, max_size)
 }
 
 /// Resolve the sizing keywords (`min-content`, `max-content`, `fit-content`, `fit-content(...)`,

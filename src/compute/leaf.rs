@@ -1,5 +1,6 @@
 //! Computes size using styles and measure functions
 
+use crate::compute::common::sizing_keyword::with_own_stretch;
 #[cfg(feature = "content_size")]
 use crate::geometry::Rect;
 use crate::geometry::Size;
@@ -59,6 +60,9 @@ where
                 .maybe_add(box_sizing_adjustment);
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+            // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
+            let (style_min_size, style_max_size) =
+                with_own_stretch((style_min_size, style_max_size), &style, parent_size, &resolve_calc_value);
 
             // RINCH (#1562): a known height that is the ratio's from the known width is only a
             // floor under the content here (see `Size::height_is_ratio_of_width`).

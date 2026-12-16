@@ -2,10 +2,12 @@
 //!
 //! RINCH (#3177): moved out of `alignment.rs`, and split into a thin spine over helpers, as
 //! laying the item out is on the recursion path.
+mod min_max_keywords;
+
 use super::alignment::align_item_within_area;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
-use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+use crate::compute::common::sizing_keyword::{has_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution};
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow, Position};
 use crate::tree::{Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
@@ -13,7 +15,8 @@ use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
 #[cfg(feature = "content_size")]
 use crate::Contain;
-use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
+use crate::{AbsoluteAxis, BoxSizing, Dimension, Direction, LayoutGridContainer};
+use min_max_keywords::{resolve_height_keywords, resolve_width_keywords};
 
 /// Align and size a grid item into it's final position
 #[allow(clippy::too_many_arguments)]
@@ -165,7 +168,15 @@ pub(super) fn align_and_position_item(
         item.max_size
     };
     let unclamped_height = height;
-    let Size { width, height } = Size { width, height }.maybe_clamp(item.min_size, max_size);
+    let min_size = item.min_size;
+    let (min_size, max_size) = match item.min_max_style {
+        Some((min_style, max_style)) => {
+            let width = width.maybe_clamp(min_size.width, max_size.width);
+            resolve_height_keywords(tree, node, &item, width, height, (min_style, max_style), (min_size, max_size))
+        }
+        None => (min_size, max_size),
+    };
+    let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
     // A table takes a stretch whole: its own min and max hold its table box, what is left of the
     // stretch after its captions (Chrome 156, rinch #2596).
     let height = if height_is_outer { unclamped_height } else { height };
@@ -189,7 +200,7 @@ pub(super) fn align_and_position_item(
     let layout_output = lay_out_item(tree, node, size, &item, height_is_outer);
 
     // Resolve final size
-    let Size { mut width, mut height } = size.unwrap_or(layout_output.size).maybe_clamp(item.min_size, max_size);
+    let Size { mut width, mut height } = size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size);
     // RINCH: a table is never shorter than its rows, whatever height its area hands it (rinch
     // #2358), nor narrower than its columns' minimum, whatever width (rinch #2328, #2395): it
     // overflows a smaller track, as in Chrome 156.
@@ -264,6 +275,10 @@ struct GridItemSizing {
     grid_area_minus_item_margins_size: Size<f32>,
     /// The room the item is sized in
     item_room: Size<f32>,
+    /// RINCH (rinch #1275): the item's `min_size` and `max_size` styles, where one of them is a
+    /// sizing keyword. Its width ones are resolved into `min_size` and `max_size` already; its
+    /// height ones once its width is known ([`resolve_height_keywords`]).
+    min_max_style: Option<(Size<Dimension>, Size<Dimension>)>,
     /// The item's width as a sizing keyword, where it has no definite width
     keyword_width: Option<Option<SizingKeywordResolution>>,
     /// The item's height as a sizing keyword, where it has no definite height
@@ -333,14 +348,16 @@ fn resolve_grid_item(
         .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let min_size = style
+    let min_max_style =
+        has_min_max_keyword(style.min_size(), style.max_size()).then(|| (style.min_size(), style.max_size()));
+    let mut min_size = style
         .min_size()
         .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_size.map(Some))
         .maybe_max(padding_border_size)
         .maybe_apply_aspect_ratio(aspect_ratio);
-    let max_size = style
+    let mut max_size = style
         .max_size()
         .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
         .maybe_transfer_aspect_ratio(
@@ -423,6 +440,18 @@ fn resolve_grid_item(
         .is_none()
         .then(|| resolve_sizing_keyword(size_style.height, Some(item_room.height), Some(grid_area_size.height)));
 
+    // RINCH (rinch #1275): a `min-width`/`max-width` that is a sizing keyword
+    if let Some(styles) = min_max_style {
+        (min_size, max_size) = resolve_width_keywords(
+            tree,
+            node,
+            styles,
+            (grid_area_size, item_room),
+            padding_border_size.width,
+            (min_size, max_size),
+        );
+    }
+
     GridItemSizing {
         grid_area_size,
         overflow,
@@ -443,6 +472,7 @@ fn resolve_grid_item(
         inherent_size,
         min_size,
         max_size,
+        min_max_style,
         alignment_styles,
         margin,
         grid_area_minus_item_margins_size,
