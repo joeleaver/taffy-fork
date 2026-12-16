@@ -3,7 +3,7 @@
 //! resolved by its block container, which sizes it (css-sizing-3 §3.1, css-sizing-4 §4).
 use super::BlockItem;
 use crate::compute::common::sizing_keyword::resolve_min_max_keywords_in_axis;
-use crate::geometry::{AbsoluteAxis, Size};
+use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
 use crate::style::{AvailableSpace, CoreStyle};
 use crate::tree::LayoutBlockContainer;
 
@@ -46,4 +46,23 @@ pub(super) fn with_min_max_keywords(
         measure_content,
         sizes,
     )
+}
+
+/// RINCH (rinch #3824): whether `item`'s `min-height` or `max-height` is `stretch`, which its own
+/// layout resolves from [`crate::LayoutInput::block_stretch_ignores_margins`]
+pub(super) fn has_block_stretch_min_max(tree: &impl LayoutBlockContainer, item: &BlockItem) -> bool {
+    let style = tree.get_block_child_style(item.node_id);
+    style.min_size().height.is_stretch() || style.max_size().height.is_stretch()
+}
+
+/// RINCH (rinch #3824): the part of an in-flow item's top and bottom margins (`margin`) that the
+/// room a block-axis `stretch` fills leaves out: a margin at an edge in `ignored` is not taken
+/// out. Chrome 159 gives a `margin: 10px 0; height: stretch` child of a 300px block 300, of one
+/// with a top border 290, of one with both borders, a `flow-root` or a scroll container 280;
+/// negative margins likewise (320 with both borders).
+#[inline]
+pub(super) fn stretch_block_margin_sum(margin: Rect<f32>, ignored: Line<bool>) -> f32 {
+    let top = if ignored.start { 0.0 } else { margin.top };
+    let bottom = if ignored.end { 0.0 } else { margin.bottom };
+    top + bottom
 }

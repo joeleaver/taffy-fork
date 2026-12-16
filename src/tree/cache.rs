@@ -145,14 +145,30 @@ struct CacheKey {
     kd_available_space: PackedU64,
     /// The initial cached size of the parent's node
     parent_size: PackedU64,
-    /// Whether each known dimension is definite. Normalized such that an axis
-    /// without a known dimension is always `true`.
-    known_dimensions_are_definite: Size<bool>,
-    /// RINCH: [`LayoutInput::known_height_is_outer`], `false` when the height is not known
-    known_height_is_outer: bool,
+    /// The input's flags, one bit each ([`CacheKey::flags`]): whether each known dimension is
+    /// definite (normalized such that an axis without a known dimension is always `true`),
+    /// RINCH: [`LayoutInput::known_height_is_outer`] (`false` when the height is not known), and
+    /// RINCH (rinch #3824): [`LayoutInput::block_stretch_ignores_margins`]. One byte, so that the
+    /// key stays 20 bytes.
+    flags: u8,
 }
 
 impl CacheKey {
+    /// The bits of [`CacheKey::flags`] for `input`
+    #[inline(always)]
+    fn flags(input: &LayoutInput) -> u8 {
+        let definite = input
+            .known_dimensions_are_definite
+            .zip_map(input.known_dimensions, |is_definite, kd| is_definite || kd.is_none());
+        let outer = input.known_height_is_outer && input.known_dimensions.height.is_some();
+        let stretch = input.block_stretch_ignores_margins;
+        (definite.width as u8)
+            | (definite.height as u8) << 1
+            | (outer as u8) << 2
+            | (stretch.start as u8) << 3
+            | (stretch.end as u8) << 4
+    }
+
     #[inline(always)]
     #[allow(dead_code)]
     /// Return the parent size with the extra bits that encode the requested axis masked out
@@ -192,10 +208,7 @@ impl From<&LayoutInput> for CacheKey {
         Self {
             kd_available_space: PackedU64::new(size_mixed_cache_key(input.known_dimensions, input.available_space)),
             parent_size: PackedU64::new((size_option_cache_key(input.parent_size) & NON_SIGN_BITS_MASK) | extra_bits),
-            known_dimensions_are_definite: input
-                .known_dimensions_are_definite
-                .zip_map(input.known_dimensions, |is_definite, kd| is_definite || kd.is_none()),
-            known_height_is_outer: input.known_height_is_outer && input.known_dimensions.height.is_some(),
+            flags: Self::flags(input),
         }
     }
 }
@@ -305,8 +318,7 @@ impl Cache {
             RunMode::ComputeSize => {
                 for (index, entry) in self.measure_entries.iter().enumerate() {
                     if entry.key.kd_available_space == key.kd_available_space
-                        && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
-                        && entry.key.known_height_is_outer == key.known_height_is_outer
+                        && entry.key.flags == key.flags
                         && (entry.key.x_axis_parent_size() == key.x_axis_parent_size())
                         && entry.key.size_is_valid_for(&key)
                     {
@@ -453,6 +465,7 @@ mod tests {
             available_space: Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent },
             vertical_margins_are_collapsible: Line::FALSE,
             known_height_is_outer: false,
+            block_stretch_ignores_margins: Line::FALSE,
         }
     }
 
@@ -578,8 +591,7 @@ mod tests {
             for (index, entry) in self.entries.iter().enumerate() {
                 let Some(entry) = entry else { continue };
                 if entry.key.kd_available_space == key.kd_available_space
-                    && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
-                    && entry.key.known_height_is_outer == key.known_height_is_outer
+                    && entry.key.flags == key.flags
                     && (entry.key.x_axis_parent_size() == key.x_axis_parent_size())
                     && entry.key.size_is_valid_for(&key)
                 {

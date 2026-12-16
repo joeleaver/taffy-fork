@@ -4,7 +4,7 @@
 //! thin spine: the child's sizes from its style are an [`AbsoluteChild`], found by a helper that
 //! returns first; its measure and layout are each in a small function of their own; and its
 //! placement is a helper that runs after its layout.
-use super::{static_aligned_x, BlockItem};
+use super::{static_aligned_x, static_inline_room, BlockItem};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{
@@ -32,6 +32,7 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
 
     for item in items.iter().filter(|item| item.position == Position::Absolute) {
         let Some(mut child) = resolve_absolute_child(tree, item.node_id, area_size) else { continue };
+        child.stretch_inset = stretch_insets(item, child.inset, area_size, area_offset, direction);
         // RINCH (rinch #1275): `min-width`/`max-width` sizing keywords, before anything is clamped
         if let Some(styles) = child.min_max_style {
             resolve_min_max_keywords(tree, item.node_id, &mut child, styles, AbsoluteAxis::Horizontal, None, area_size);
@@ -92,6 +93,9 @@ struct AbsoluteChild {
     box_sizing_adjustment: Size<f32>,
     /// The child's resolved insets
     inset: Rect<Option<f32>>,
+    /// RINCH (rinch #3824): the insets the room a `stretch` or `fit-content` size fills is the
+    /// containing block less ([`stretch_insets`])
+    stretch_inset: Rect<Option<f32>>,
     /// The child's `width` and `height`
     size_style: Size<Dimension>,
     /// RINCH (rinch #1275): the child's `min_size` and `max_size` styles, where one of them is a
@@ -183,6 +187,7 @@ fn resolve_absolute_child(
         border,
         box_sizing_adjustment,
         inset: Rect { left, right, top, bottom },
+        stretch_inset: Rect { left, right, top, bottom },
         size_style,
         min_max_style,
         min_size,
@@ -213,7 +218,7 @@ fn resolve_min_max_keywords(
         axis,
         known_width,
         area_size,
-        (child.inset, child.margin),
+        (child.stretch_inset, child.margin),
         child.known_dimensions.get_abs(axis).is_some() || axis == AbsoluteAxis::Horizontal,
         (child.padding + child.border).sum_axes(),
         (child.min_size, child.max_size),
@@ -235,7 +240,7 @@ fn resolve_child_sizing_keywords(
         &mut child.known_dimensions,
         child.size_style,
         area_size,
-        child.inset,
+        child.stretch_inset,
         child.margin,
         SizingMode::ContentSize,
     );
@@ -243,6 +248,40 @@ fn resolve_child_sizing_keywords(
         .known_dimensions
         .maybe_apply_aspect_ratio_except_floor(child.aspect_ratio, child.ratio_height_is_content_floor)
         .maybe_clamp(child.min_size, child.max_size);
+}
+
+/// RINCH (rinch #3824): `inset`, an absolutely positioned child's insets, with an axis whose
+/// insets are both `auto` given the ones its static position stands for (css-position-3 §4.1):
+/// the room a `stretch` or `fit-content` size fills runs from its static position to the far
+/// edge of the containing block (`area_size`, at `area_offset` in the container), or for a box
+/// aligned in its static-position rectangle (`BlockItem::static_justify`) the inset-modified
+/// containing block it is aligned in. Chrome 159 gives a `width: stretch; height: stretch` box
+/// after a 50px block in a 440x320 padding box with 20px and 10px padding 420x260.
+fn stretch_insets(
+    item: &BlockItem,
+    inset: Rect<Option<f32>>,
+    area_size: Size<f32>,
+    area_offset: Point<f32>,
+    direction: Direction,
+) -> Rect<Option<f32>> {
+    let mut stretch = inset;
+    if inset.left.is_none() && inset.right.is_none() {
+        let cb = (area_offset.x, area_offset.x + area_size.width);
+        let (start, end) = match item.static_justify {
+            Some(justify) => {
+                let (from, to) = static_inline_room(justify, item.static_inline_span, cb, direction);
+                (from, area_size.width - to)
+            }
+            None if direction.is_rtl() => (cb.1 - item.static_position.x, 0.0),
+            None => (item.static_position.x - cb.0, 0.0),
+        };
+        (stretch.left, stretch.right) =
+            if direction.is_rtl() { (Some(end), Some(start)) } else { (Some(start), Some(end)) };
+    }
+    if inset.top.is_none() && inset.bottom.is_none() {
+        stretch.top = Some(item.static_position.y - area_offset.y);
+    }
+    stretch
 }
 
 /// Fill in an absolutely positioned child's known dimensions from its insets, and find the room

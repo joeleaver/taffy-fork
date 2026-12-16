@@ -1205,6 +1205,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
                     available_space,
                     vertical_margins_are_collapsible: crate::geometry::Line::FALSE,
                     known_height_is_outer: false,
+                    block_stretch_ignores_margins: crate::geometry::Line::FALSE,
                 };
                 taffy_view.compute_child_layout(node, inputs, None).size
             })

@@ -150,6 +150,12 @@ pub struct LayoutInput {
     /// wrapper's, captions included, while its own sizes are its table box's (CSS 2.2 §17.4).
     /// Ignored when the height is not known. You probably want `false`.
     pub known_height_is_outer: bool,
+    /// RINCH (rinch #3824): which of the node's top and bottom margins a `stretch` min or max
+    /// height leaves out of the room it fills (its containing block's height less its margins).
+    /// A block container sets it for an in-flow child at an edge where the container has no
+    /// padding or border and is not a formatting context root: the margin is not subtracted
+    /// there, as in Chrome 159. You probably want `Line::FALSE`.
+    pub block_stretch_ignores_margins: Line<bool>,
 }
 
 impl LayoutInput {
@@ -166,6 +172,7 @@ impl LayoutInput {
         axis: RequestedAxis::Both,
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: false,
+        block_stretch_ignores_margins: Line::FALSE,
     };
 }
 
