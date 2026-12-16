@@ -4,12 +4,14 @@
 //! RINCH (#3177): each child's measure is on the recursion path, so the loop is a thin spine:
 //! what a child is measured with is found by a helper that returns first, each kind of measure
 //! has its own small function, and the running result is a [`IntrinsicWidths`].
+use super::min_max_keywords::with_min_max_keywords;
 use super::BlockItem;
 #[cfg(feature = "float_layout")]
 use super::{next_places_floats, BlockFormattingContext, PendingFloat};
 use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
 #[cfg(feature = "float_layout")]
 use crate::compute::float::FloatIntrinsicWidthCalculator;
+use crate::geometry::AbsoluteAxis;
 use crate::geometry::{Line, Size};
 use crate::style::{AvailableSpace, Position};
 #[cfg(feature = "float_layout")]
@@ -48,9 +50,37 @@ pub(super) fn determine_content_based_container_width(
             Some(width) => width,
             None => measure_unknown_width(tree, item.node_id, &mut query),
         };
+        let width = clamp_by_min_max_keywords(tree, item, available_width, &query, width);
         widths.add(tree, items, index, item, width, query.item_x_margin_sum);
     }
     widths.result()
+}
+
+/// RINCH (rinch #1275): an item's contribution `width` clamped by its `min-width`/`max-width`
+/// sizing keywords, under the constraint the container is sized under
+fn clamp_by_min_max_keywords(
+    tree: &mut impl LayoutBlockContainer,
+    item: &BlockItem,
+    available_width: AvailableSpace,
+    query: &IntrinsicWidthQuery,
+    width: f32,
+) -> f32 {
+    if !item.min_max_keywords {
+        return width;
+    }
+    let room = available_width.maybe_sub(query.item_x_margin_sum);
+    let (min_size, max_size) = with_min_max_keywords(
+        tree,
+        item,
+        AbsoluteAxis::Horizontal,
+        None,
+        Size::NONE,
+        Size { width: room, height: AvailableSpace::MinContent },
+        room.into_option(),
+        true,
+        (item.min_size, item.max_size),
+    );
+    width.maybe_clamp(min_size.width, max_size.width)
 }
 
 /// The running result of [`determine_content_based_container_width`]

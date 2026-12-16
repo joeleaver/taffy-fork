@@ -17,9 +17,9 @@ use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId, SizingMo
 use crate::util::debug::debug_log;
 use crate::util::MaybeMath;
 use crate::util::{MaybeResolve, ResolveOrZero};
-use crate::BoxSizing;
+use crate::{AbsoluteAxis, BoxSizing};
 
-use super::super::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+use super::super::common::sizing_keyword::{resolve_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution};
 
 /// What an item is measured with to find its flex base size and its automatic minimum size,
 /// worked out by [`item_measure_inputs`] before it is measured.
@@ -88,7 +88,15 @@ pub(super) fn determine_flex_base_size(
     let dir = constants.dir;
 
     for child in flex_items.iter_mut() {
-        let inputs = item_measure_inputs(tree, constants, available_space, child);
+        if child.min_max_keywords {
+            resolve_min_max_keywords(tree, constants, available_space, child, AbsoluteAxis::Horizontal, None);
+        }
+        let mut inputs = item_measure_inputs(tree, constants, available_space, child);
+        if child.min_max_keywords && !dir.is_row() {
+            resolve_min_max_keywords(tree, constants, available_space, child, AbsoluteAxis::Vertical, Some(&inputs));
+            // The main sizes transferred through the item's aspect ratio are of the resolved ones
+            inputs = item_measure_inputs(tree, constants, available_space, child);
+        }
 
         child.flex_basis = match flex_basis(tree, constants, available_space, child, &inputs) {
             FlexBasis::Resolved(flex_basis) => flex_basis,
@@ -131,6 +139,54 @@ pub(super) fn determine_flex_base_size(
         }
 
         hypothetical_main_size(constants, child, &inputs);
+    }
+}
+
+/// RINCH (rinch #1275): resolve the item's `min-*`/`max-*` sizing keywords in `axis` into its
+/// `min_size` and `max_size`, before its flex base size is found, so that the flexible lengths
+/// are clamped by them (css-flexbox-1 §9.7) and a min main size keyword stands in for the
+/// automatic minimum size (§4.5). Its width first (a row's main size, a column's cross size),
+/// which no other size changes; then a column's height, at the cross size `inputs` measure it
+/// with. A row's height is resolved once its main size is known (`cross_size`).
+///
+/// `stretch` is the container's inner size less the item's margins, where that is definite.
+#[inline(never)]
+fn resolve_min_max_keywords(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    child: &mut FlexItem,
+    axis: AbsoluteAxis,
+    inputs: Option<&ItemMeasureInputs>,
+) {
+    let style = tree.get_flexbox_child_style(child.node);
+    let (min_style, max_style) = (style.min_size().get_abs(axis), style.max_size().get_abs(axis));
+    drop(style);
+    if !min_style.is_sizing_keyword() && !max_style.is_sizing_keyword() {
+        return;
+    }
+    let margin_sum = match axis {
+        AbsoluteAxis::Horizontal => child.margin.horizontal_axis_sum(),
+        AbsoluteAxis::Vertical => child.margin.vertical_axis_sum(),
+    };
+    let stretch = constants.node_inner_size.get_abs(axis).maybe_sub(margin_sum);
+    let (known_dimensions, parent_size, available_space) = match inputs {
+        Some(inputs) => (
+            inputs.known_dimensions,
+            inputs.parent_size,
+            Size { width: inputs.measure_cross, height: available_space.height },
+        ),
+        None => (Size::NONE, constants.node_inner_size, available_space),
+    };
+    let resolve = |tree: &mut _, style| {
+        resolve_min_max_keyword(tree, child.node, style, axis, known_dimensions, parent_size, available_space, stretch)
+    };
+    let (min, max) = (resolve(tree, min_style), resolve(tree, max_style));
+    if min_style.is_sizing_keyword() {
+        child.min_size.set_abs(axis, min);
+    }
+    if max_style.is_sizing_keyword() {
+        child.max_size.set_abs(axis, max);
     }
 }
 

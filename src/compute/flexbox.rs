@@ -62,6 +62,10 @@ struct FlexItem {
     /// RINCH: whether the item is a compressible replaced element in the horizontal axis: a
     /// replaced element whose `width` or `max-width` is a percentage (css-sizing-3 §5.2.2)
     is_compressible: bool,
+    /// RINCH (rinch #1275): whether a `min-*` or `max-*` of the item is a sizing keyword, which
+    /// [`base_size`] (the main axis, and a column's cross axis) and [`cross_size`] (a row's
+    /// cross axis) resolve into `min_size` and `max_size` once the item can be measured
+    min_max_keywords: bool,
     /// The minimum allowable size of this item
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item

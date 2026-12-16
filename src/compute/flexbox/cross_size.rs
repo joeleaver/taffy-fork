@@ -20,9 +20,9 @@ use crate::tree::{LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::util::sys::f32_max;
 use crate::util::MaybeMath;
 use crate::util::{MaybeResolve, ResolveOrZero};
-use crate::{BoxSizing, RequestedAxis};
+use crate::{AbsoluteAxis, BoxSizing, RequestedAxis};
 
-use super::super::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+use super::super::common::sizing_keyword::{resolve_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution};
 
 /// What an item's hypothetical cross size is found from, worked out by
 /// [`hypothetical_cross_inputs`]
@@ -58,6 +58,9 @@ pub(super) fn determine_hypothetical_cross_size(
     available_space: Size<AvailableSpace>,
 ) {
     for child in line.items.iter_mut() {
+        if constants.is_row && child.min_max_keywords {
+            resolve_cross_min_max_keywords(tree, constants, available_space, child);
+        }
         let inputs = hypothetical_cross_inputs(constants, available_space, child);
 
         // RINCH: measured from the content is imposed from outside
@@ -85,6 +88,51 @@ pub(super) fn determine_hypothetical_cross_size(
 
         child.hypothetical_inner_size.set_cross(constants.dir, child_inner_cross);
         child.hypothetical_outer_size.set_cross(constants.dir, child_outer_cross);
+    }
+}
+
+/// RINCH (rinch #1275): resolve a row item's `min-height`/`max-height` sizing keywords into its
+/// `min_size` and `max_size`, with the main size it was flexed to: a content keyword is its
+/// content's height at that width, and `stretch` the container's inner height less the item's
+/// margins. A column item's cross axis is its width, resolved before its flex base size
+/// (`base_size::resolve_min_max_keywords`).
+#[inline(never)]
+fn resolve_cross_min_max_keywords(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    child: &mut FlexItem,
+) {
+    let style = tree.get_flexbox_child_style(child.node);
+    let (min_style, max_style) = (style.min_size().height, style.max_size().height);
+    drop(style);
+    let stretch = constants
+        .node_inner_size
+        .height
+        .map(|val| constants.divided_cross_space(val))
+        .maybe_sub(child.margin.vertical_axis_sum());
+    let known_dimensions = Size { width: Some(child.target_size.width), height: None };
+    let available_space = Size {
+        width: AvailableSpace::Definite(child.target_size.width),
+        height: available_space.height.map_definite_value(|val| constants.divided_cross_space(val)),
+    };
+    let resolve = |tree: &mut _, style| {
+        resolve_min_max_keyword(
+            tree,
+            child.node,
+            style,
+            AbsoluteAxis::Vertical,
+            known_dimensions,
+            constants.node_inner_size,
+            available_space,
+            stretch,
+        )
+    };
+    if min_style.is_sizing_keyword() {
+        child.min_size.height = resolve(tree, min_style);
+    }
+    if max_style.is_sizing_keyword() {
+        child.max_size.height = resolve(tree, max_style);
     }
 }
 
@@ -490,10 +538,15 @@ pub(super) fn determine_used_cross_size(
                     let box_sizing_adjustment =
                         if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
 
-                    let max_size_ignoring_aspect_ratio = child_style
-                        .max_size()
+                    let max_style = child_style.max_size();
+                    let mut max_size_ignoring_aspect_ratio = max_style
                         .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
                         .maybe_add(box_sizing_adjustment);
+                    // RINCH (rinch #1275): a sizing keyword was resolved into the item's max size
+                    // by [`resolve_cross_min_max_keywords`] (or, in a column, in `base_size`).
+                    if max_style.cross(constants.dir).is_sizing_keyword() {
+                        max_size_ignoring_aspect_ratio.set_cross(constants.dir, child.max_size.cross(constants.dir));
+                    }
 
                     let stretched = line_cross_size - child.margin.cross_axis_sum(constants.dir);
                     let clamped = stretched.maybe_clamp(

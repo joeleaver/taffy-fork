@@ -7,14 +7,16 @@
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
 use super::in_flow::{item_margins, item_scrollbar_size, FlowContainer, FlowState};
+use super::min_max_keywords::with_min_max_keywords;
 use super::{resolve_stretch_height, BlockContext, BlockItem, PendingFloat};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::AvailableSpace;
-use crate::tree::{Layout, LayoutInput, LayoutOutput, SizingMode};
+use crate::tree::{Layout, LayoutInput, LayoutOutput, LayoutPartialTreeExt, SizingMode};
 use crate::util::sys::Vec;
+use crate::util::MaybeMath;
 use crate::{FloatDirection, LayoutBlockContainer, RequestedAxis};
 
 /// Lay out a floated child and place it (or leave it for the leaf right after it to place)
@@ -35,7 +37,11 @@ pub(super) fn lay_out_float_item(
 
 /// A floated child's layout input, and its margins (auto margins as zero)
 #[inline(never)]
-fn float_item_input(tree: &impl LayoutBlockContainer, item: &BlockItem, c: &FlowContainer) -> (LayoutInput, Rect<f32>) {
+fn float_item_input(
+    tree: &mut impl LayoutBlockContainer,
+    item: &BlockItem,
+    c: &FlowContainer,
+) -> (LayoutInput, Rect<f32>) {
     let (_, item_non_auto_margin) = item_margins(tree, item, c.container_inner_width);
     let item_non_auto_x_margin_sum = item_non_auto_margin.horizontal_axis_sum();
 
@@ -53,6 +59,19 @@ fn float_item_input(tree: &impl LayoutBlockContainer, item: &BlockItem, c: &Flow
         c.container_percentage_resolution_height,
         item_non_auto_margin.vertical_axis_sum(),
     );
+    let (item_known_width, item_known_height) = if item.min_max_keywords {
+        float_size_with_min_max_keywords(
+            tree,
+            item,
+            c,
+            Size { width: item_known_width, height: item_known_height },
+            available_width,
+            item_available_width,
+            item_non_auto_margin.vertical_axis_sum(),
+        )
+    } else {
+        (item_known_width, item_known_height)
+    };
     // In the container's own run mode: a container asked only its size must not lay
     // its floats out, or it overwrites their descendants' layouts with ones made for
     // the room of that question (a min-content width), which a later final layout
@@ -71,6 +90,60 @@ fn float_item_input(tree: &impl LayoutBlockContainer, item: &BlockItem, c: &Flow
         known_height_is_outer: false,
     };
     (inputs, item_non_auto_margin)
+}
+
+/// RINCH (rinch #1275): a float's known width and height when a `min-*`/`max-*` of it is a
+/// sizing keyword, which its own layout would treat as no constraint: its width (`known`, else its
+/// shrink-to-fit width measured in `item_available_width`) clamped by its width keywords resolved
+/// in `room`, then its height (`known`, else its own `height`) by its height keywords at that
+/// width. A height left to its content stays unknown, as a content keyword is that size anyway.
+#[inline(never)]
+fn float_size_with_min_max_keywords(
+    tree: &mut impl LayoutBlockContainer,
+    item: &BlockItem,
+    c: &FlowContainer,
+    known: Size<Option<f32>>,
+    room: f32,
+    item_available_width: AvailableSpace,
+    vertical_margins: f32,
+) -> (Option<f32>, Option<f32>) {
+    let available = Size { width: AvailableSpace::Definite(room), height: AvailableSpace::MaxContent };
+    let sizes = with_min_max_keywords(
+        tree,
+        item,
+        AbsoluteAxis::Horizontal,
+        None,
+        c.parent_size,
+        available,
+        Some(room),
+        true,
+        (item.min_size, item.max_size),
+    );
+    let width = known.width.or(item.size.width).unwrap_or_else(|| {
+        tree.measure_child_size(
+            item.node_id,
+            Size { width: None, height: known.height.or(item.size.height) },
+            c.parent_size,
+            Size { width: item_available_width, height: AvailableSpace::MaxContent },
+            SizingMode::InherentSize,
+            AbsoluteAxis::Horizontal,
+            Line::FALSE,
+        )
+    });
+    let width = width.maybe_clamp(sizes.0.width, sizes.1.width);
+    let height = known.height.or(item.size.height);
+    let (min_size, max_size) = with_min_max_keywords(
+        tree,
+        item,
+        AbsoluteAxis::Vertical,
+        Some(width),
+        c.parent_size,
+        Size { width: AvailableSpace::Definite(width), height: AvailableSpace::MaxContent },
+        c.container_percentage_resolution_height.maybe_sub(vertical_margins),
+        height.is_some(),
+        sizes,
+    );
+    (Some(width), height.maybe_clamp(min_size.height, max_size.height))
 }
 
 /// Place a floated child once laid out, or leave it for the leaf right after it to place

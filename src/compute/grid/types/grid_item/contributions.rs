@@ -3,7 +3,9 @@
 //! RINCH (#3177): moved out of `grid_item.rs`, as these are on the recursion path, and the
 //! functions that measure the item were made thin over helpers.
 use super::GridItem;
-use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
+use crate::compute::common::sizing_keyword::{
+    has_min_max_keyword, resolve_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution,
+};
 use crate::compute::grid::types::GridTrack;
 use crate::geometry::{AbstractAxis, Line, Size};
 use crate::style::{AlignSelf, AvailableSpace};
@@ -109,6 +111,16 @@ impl GridItem {
         // Reapply aspect ratio after stretch and absolute position height adjustments
         let Size { width, height } = Size { width, height }.maybe_apply_aspect_ratio(aspect_ratio);
 
+        // RINCH (rinch #1275): a `min-width`/`max-width` sizing keyword clamps the width the item
+        // is measured at, so that its contribution in the other axis is at that width
+        let (min_size, max_size) = if self.has_min_max_keyword() {
+            let (min, max) =
+                self.min_max_keywords(tree, AbstractAxis::Inline, grid_area_size, None, AvailableSpace::MinContent);
+            (Size { width: min.or(min_size.width), ..min_size }, Size { width: max.or(max_size.width), ..max_size })
+        } else {
+            (min_size, max_size)
+        };
+
         // Clamp size by min and max width/height
         let clamped = Size { width, height }.maybe_clamp(min_size, max_size);
 
@@ -127,6 +139,65 @@ impl GridItem {
         };
 
         Size { width, height: clamped.height }
+    }
+
+    /// RINCH (rinch #1275): whether a `min-*` or `max-*` of the item is a sizing keyword
+    #[inline(always)]
+    fn has_min_max_keyword(&self) -> bool {
+        has_min_max_keyword(self.min_size, self.max_size)
+    }
+
+    /// RINCH (rinch #1275): the item's min and max size in `axis` where they are sizing keywords
+    /// (`None` where not), as [`resolve_min_max_keyword`] resolves them: `stretch` and
+    /// `fit-content` against its grid area less its margins (or, where that is indefinite, under
+    /// the `indefinite` constraint the contribution is measured under), a block-axis content
+    /// keyword at `known_width`.
+    #[inline(never)]
+    fn min_max_keywords(
+        &self,
+        tree: &mut impl LayoutPartialTree,
+        axis: AbstractAxis,
+        grid_area_size: Size<Option<f32>>,
+        known_width: Option<f32>,
+        indefinite: AvailableSpace,
+    ) -> (Option<f32>, Option<f32>) {
+        let margins = self.margins_axis_sums_with_baseline_shims(grid_area_size.width, tree);
+        let room = grid_area_size.maybe_sub(margins);
+        let available_space = room.map(|room| room.map(AvailableSpace::Definite).unwrap_or(indefinite));
+        let mut resolve = |style: crate::Dimension| {
+            resolve_min_max_keyword(
+                tree,
+                self.node,
+                style,
+                axis.as_abs_naive(),
+                Size { width: known_width, height: None },
+                grid_area_size,
+                available_space,
+                room.get(axis),
+            )
+        };
+        let min = resolve(self.min_size.get(axis));
+        let max = resolve(self.max_size.get(axis));
+        (min, max)
+    }
+
+    /// RINCH (rinch #1275): `contribution` (the item's border box measured in `axis`) clamped by
+    /// the item's sizing keyword min and max size in that axis, for a contribution measured
+    /// with them treated as `auto`
+    fn clamp_by_min_max_keywords(
+        &self,
+        tree: &mut impl LayoutPartialTree,
+        axis: AbstractAxis,
+        grid_area_size: Size<Option<f32>>,
+        known_dimensions: Size<Option<f32>>,
+        indefinite: AvailableSpace,
+        contribution: f32,
+    ) -> f32 {
+        if !self.has_min_max_keyword() || (axis == AbstractAxis::Inline && known_dimensions.width.is_some()) {
+            return contribution;
+        }
+        let (min, max) = self.min_max_keywords(tree, axis, grid_area_size, known_dimensions.width, indefinite);
+        contribution.maybe_min(max).maybe_max(min)
     }
 
     /// RINCH: the min-content contribution of a compressible replaced item in the inline axis (a
@@ -174,7 +245,7 @@ impl GridItem {
         // Spec:
         // https://www.w3.org/TR/css-grid-1/#grid-item-sizing
         // https://www.w3.org/TR/css-grid-1/#algo-overview
-        tree.measure_child_size(
+        let contribution = tree.measure_child_size(
             self.node,
             known_dimensions,
             grid_area_size,
@@ -182,6 +253,14 @@ impl GridItem {
             SizingMode::InherentSize,
             axis.as_abs_naive(),
             Line::FALSE,
+        );
+        self.clamp_by_min_max_keywords(
+            tree,
+            axis,
+            grid_area_size,
+            known_dimensions,
+            AvailableSpace::MinContent,
+            contribution,
         )
     }
 
@@ -275,7 +354,7 @@ impl GridItem {
         // See the min-content path above. Max-content measurement uses the same containing-block
         // basis so percentage-dependent item geometry is measured from the grid area rather than
         // from the container.
-        tree.measure_child_size(
+        let contribution = tree.measure_child_size(
             self.node,
             known_dimensions,
             grid_area_size,
@@ -283,6 +362,14 @@ impl GridItem {
             SizingMode::InherentSize,
             axis.as_abs_naive(),
             Line::FALSE,
+        );
+        self.clamp_by_min_max_keywords(
+            tree,
+            axis,
+            grid_area_size,
+            known_dimensions,
+            AvailableSpace::MaxContent,
+            contribution,
         )
     }
 
@@ -415,6 +502,19 @@ impl GridItem {
                     .maybe_apply_aspect_ratio(self.aspect_ratio)
                     .maybe_add(box_sizing_adjustment)
                     .get(axis)
+            })
+            .or_else(|| {
+                // RINCH (rinch #1275): a `min-width` sizing keyword is the item's used minimum
+                // width, which grows the flexible tracks it spans as a length would. A
+                // `min-height` one is not, in Chrome 159: it holds the item's own box (its
+                // min-content contribution, and its final height) but the minimum contribution
+                // is the automatic one, so a `min-height: min-content` item spanning `1fr` rows
+                // of a definite grid overflows its area where `min-height: 120px` grows the rows.
+                // In both axes a `stretch` is no minimum while the tracks are sized.
+                if axis != AbstractAxis::Inline || !self.min_size.width.is_sizing_keyword() {
+                    return None;
+                }
+                self.min_max_keywords(tree, axis, grid_area_size, None, AvailableSpace::MinContent).0
             })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
         if explicit.is_some() {

@@ -4,6 +4,7 @@
 //!
 //! RINCH (rinch #3595): split out of `flexbox.rs`, unchanged.
 use super::{AlgoConstants, FlexItem};
+use crate::compute::common::sizing_keyword::has_min_max_keyword;
 use crate::geometry::{Rect, Size};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, LengthPercentageAuto, Overflow, Position};
 use crate::style::{CoreStyle, FlexboxContainerStyle, FlexboxItemStyle};
@@ -180,6 +181,7 @@ pub(super) fn generate_anonymous_flex_items(
                     let percent = |raw: crate::CompactLength| raw.tag() == crate::CompactLength::PERCENT_TAG;
                     percent(child_style.size().width.into_raw()) || percent(child_style.max_size().width.into_raw())
                 },
+                min_max_keywords: has_min_max_keyword(child_style.min_size(), child_style.max_size()),
                 min_size: child_style
                     .min_size()
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))

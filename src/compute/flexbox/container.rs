@@ -5,6 +5,7 @@
 //! RINCH (#3177): split out of [`compute_flexbox_layout`](super::compute_flexbox_layout) so that
 //! the locals of this work are not part of that function's frame, which is on the stack for every
 //! nesting level while the items are laid out.
+use crate::compute::common::sizing_keyword::with_own_stretch;
 use crate::geometry::Size;
 use crate::style::{AvailableSpace, Contain, CoreStyle, FlexboxContainerStyle, FlexboxItemStyle, Position};
 use crate::tree::{
@@ -66,6 +67,13 @@ pub(super) fn resolve_container_sizing(
             aspect_ratio,
         )
         .maybe_add(box_sizing_adjustment);
+    // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
+    let (min_size, max_size) = with_own_stretch(
+        (min_size, max_size),
+        (style.min_size(), style.max_size()),
+        parent_size,
+        style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis)).sum_axes(),
+    );
     let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
