@@ -182,8 +182,10 @@ pub(super) fn align_and_position_item(
     let height = if height_is_outer { unclamped_height } else { height };
 
     // An absolutely positioned box (a table too, which its insets place only, rinch #2403) is
-    // measured and laid out in the room its insets and margins leave in its area.
-    // Layout node
+    // measured and laid out in the room its insets and margins leave in its area. Its measured
+    // size is clamped by its min and max before it is laid out, so that its content is laid out
+    // in the box it gets: a `min-height: stretch` box is laid out at its area's height, which
+    // its own layout cannot find, not at its content's and grown after (rinch #3844).
     let size = if item.position == Position::Absolute && (width.is_none() || height.is_none()) {
         measure_item_size_both(
             tree,
@@ -192,6 +194,7 @@ pub(super) fn align_and_position_item(
             item.grid_area_size.map(Option::Some),
             item.item_room.map(AvailableSpace::Definite),
         )
+        .maybe_clamp(min_size, max_size)
         .map(Some)
     } else {
         Size { width, height }

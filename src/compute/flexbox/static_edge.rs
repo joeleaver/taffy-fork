@@ -126,6 +126,9 @@ pub(super) fn stretch_insets(
     let main_is_rtl = constants.is_row && rtl;
     let cross_is_rtl = !constants.is_row && rtl;
     let main = main_static_edge(constants, main_is_rtl, constants.dir.is_reverse() ^ main_is_rtl);
+    // The room is the bare keyword's, `safe` or not: Chrome 159 sizes a `safe center` child in
+    // the centred room and only then, placing it, starts one that overflows at the start edge
+    // (rinch #3845, `tests/abspos_stretch_room.rs`).
     let cross_keyword = resolve_self_alignment_safety(align_self, false);
     let cross = cross_static_edge(cross_keyword, cross_is_rtl, constants.is_wrap_reverse ^ cross_is_rtl);
     let (horizontal_edge, vertical_edge) = if constants.is_row { (main, cross) } else { (cross, main) };
