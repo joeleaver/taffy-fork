@@ -2,7 +2,7 @@
 //! `stretch`) on a block-level child's `min-width`/`max-width`/`min-height`/`max-height`,
 //! resolved by its block container, which sizes it (css-sizing-3 §3.1, css-sizing-4 §4).
 use super::BlockItem;
-use crate::compute::common::sizing_keyword::resolve_min_max_keyword;
+use crate::compute::common::sizing_keyword::resolve_min_max_keywords_in_axis;
 use crate::geometry::{AbsoluteAxis, Size};
 use crate::style::{AvailableSpace, CoreStyle};
 use crate::tree::LayoutBlockContainer;
@@ -28,33 +28,22 @@ pub(super) fn with_min_max_keywords(
     measure_content: bool,
     sizes: (Size<Option<f32>>, Size<Option<f32>>),
 ) -> (Size<Option<f32>>, Size<Option<f32>>) {
-    let (mut min_size, mut max_size) = sizes;
     if !item.min_max_keywords {
-        return (min_size, max_size);
+        return sizes;
     }
     let style = tree.get_block_child_style(item.node_id);
-    let (min_style, max_style) = (style.min_size().get_abs(axis), style.max_size().get_abs(axis));
+    let styles = (style.min_size(), style.max_size());
     drop(style);
-    let mut resolve = |style: crate::Dimension| {
-        if !measure_content && !style.is_stretch() {
-            return None;
-        }
-        resolve_min_max_keyword(
-            tree,
-            item.node_id,
-            style,
-            axis,
-            Size { width: known_width, height: None },
-            parent_size,
-            available_space,
-            stretch,
-        )
-    };
-    if min_style.is_sizing_keyword() {
-        min_size.set_abs(axis, resolve(min_style));
-    }
-    if max_style.is_sizing_keyword() {
-        max_size.set_abs(axis, resolve(max_style));
-    }
-    (min_size, max_size)
+    resolve_min_max_keywords_in_axis(
+        tree,
+        item.node_id,
+        styles,
+        axis,
+        known_width,
+        parent_size,
+        available_space,
+        stretch,
+        measure_content,
+        sizes,
+    )
 }

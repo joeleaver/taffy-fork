@@ -504,3 +504,43 @@ fn the_reported_grid() {
     assert_eq!((a.location.y, a.size.height), (0.0, 150.0), "#a");
     assert_eq!((b.location.y, b.size.height), (100.0, 100.0), "#b");
 }
+
+/// An absolutely positioned box in a block and in a flex container: Chrome 159, a
+/// shrink-to-fit box in a 150px containing block and a `left: 0; right: 0` one in 800px.
+#[test]
+fn an_absolute_box_min_and_max_width() {
+    for display in [Display::Block, Display::Flex] {
+        let abs = |tree: &mut TaffyTree<()>, cb_width: f32, item: Style| {
+            let content = wrap(tree);
+            let item =
+                tree.new_with_children(block(Style { position: Position::Absolute, ..item }), &[content]).unwrap();
+            let cb = tree
+                .new_with_children(
+                    Style {
+                        display,
+                        size: Size { width: length(cb_width), height: length(300.0) },
+                        ..Default::default()
+                    },
+                    &[item],
+                )
+                .unwrap();
+            (cb, item)
+        };
+        let min_w = [(150.0, 40.0), (150.0, 40.0), (200.0, 20.0), (150.0, 40.0), (150.0, 40.0)];
+        let max_w = [(800.0, 20.0), (100.0, 40.0), (200.0, 20.0), (200.0, 20.0), (800.0, 20.0)];
+        for (k, (min_want, max_want)) in KEYWORDS.iter().zip(min_w.into_iter().zip(max_w)) {
+            let mut tree = TaffyTree::new();
+            let style = Style { min_size: Size { width: keyword(k), height: auto() }, ..Default::default() };
+            let (root, target) = abs(&mut tree, 150.0, style);
+            assert_eq!(size_of(&mut tree, root, target), min_want, "{display:?}, absolute, min-width `{k}`");
+            let mut tree = TaffyTree::new();
+            let style = Style {
+                inset: Rect { left: length(0.0), right: length(0.0), top: auto(), bottom: auto() },
+                max_size: Size { width: keyword(k), height: auto() },
+                ..Default::default()
+            };
+            let (root, target) = abs(&mut tree, 800.0, style);
+            assert_eq!(size_of(&mut tree, root, target), max_want, "{display:?}, absolute, max-width `{k}`");
+        }
+    }
+}

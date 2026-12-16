@@ -121,6 +121,81 @@ pub(crate) fn has_min_max_keyword(min: Size<Dimension>, max: Size<Dimension>) ->
         || max.height.is_sizing_keyword()
 }
 
+/// RINCH (rinch #1275): `sizes`, a child's min and max size, with its `min-*`/`max-*` sizing
+/// keywords (`styles`) in `axis` resolved into them by [`resolve_min_max_keyword`], at
+/// `known_width` in the block axis. Where `measure_content` is false only a `stretch` is
+/// resolved: the child's size in that axis is its content's, which a content keyword is anyway.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn resolve_min_max_keywords_in_axis(
+    tree: &mut impl LayoutPartialTree,
+    node: NodeId,
+    (min_style, max_style): (Size<Dimension>, Size<Dimension>),
+    axis: AbsoluteAxis,
+    known_width: Option<f32>,
+    parent_size: Size<Option<f32>>,
+    available_space: Size<AvailableSpace>,
+    stretch: Option<f32>,
+    measure_content: bool,
+    (mut min_size, mut max_size): (Size<Option<f32>>, Size<Option<f32>>),
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let (min_style, max_style) = (min_style.get_abs(axis), max_style.get_abs(axis));
+    let mut resolve = |style: Dimension| {
+        if !measure_content && !style.is_stretch() {
+            return None;
+        }
+        let known = Size { width: known_width, height: None };
+        resolve_min_max_keyword(tree, node, style, axis, known, parent_size, available_space, stretch)
+    };
+    if min_style.is_sizing_keyword() {
+        min_size.set_abs(axis, resolve(min_style));
+    }
+    if max_style.is_sizing_keyword() {
+        max_size.set_abs(axis, resolve(max_style));
+    }
+    (min_size, max_size)
+}
+
+/// RINCH (rinch #1275): an absolutely positioned child's min and max size (`sizes`) with its
+/// sizing keywords in `axis` resolved ([`resolve_min_max_keywords_in_axis`]) against its
+/// containing block `area_size` less its insets and margins, its min size never under its
+/// padding and border.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_absolute_min_max_keywords(
+    tree: &mut impl LayoutPartialTree,
+    node: NodeId,
+    styles: (Size<Dimension>, Size<Dimension>),
+    axis: AbsoluteAxis,
+    known_width: Option<f32>,
+    area_size: Size<f32>,
+    (inset, margin): (Rect<Option<f32>>, Rect<Option<f32>>),
+    measure_content: bool,
+    padding_border: Size<f32>,
+    sizes: (Size<Option<f32>>, Size<Option<f32>>),
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    let room = |size: f32, a: Option<f32>, b: Option<f32>, c: Option<f32>, d: Option<f32>| {
+        f32_max(size - a.unwrap_or(0.0) - b.unwrap_or(0.0) - c.unwrap_or(0.0) - d.unwrap_or(0.0), 0.0)
+    };
+    let stretch = Size {
+        width: room(area_size.width, inset.left, inset.right, margin.left, margin.right),
+        height: room(area_size.height, inset.top, inset.bottom, margin.top, margin.bottom),
+    };
+    let (mut min_size, max_size) = resolve_min_max_keywords_in_axis(
+        tree,
+        node,
+        styles,
+        axis,
+        known_width,
+        area_size.map(Some),
+        stretch.map(AvailableSpace::Definite),
+        Some(stretch.get_abs(axis)),
+        measure_content,
+        sizes,
+    );
+    min_size.set_abs(axis, Some(min_size.get_abs(axis).unwrap_or(0.0).max(padding_border.get_abs(axis))));
+    (min_size, max_size)
+}
+
 /// RINCH (rinch #1275): a node's own resolved `min_size` and `max_size` with a `stretch` in them
 /// resolved: its containing block's size (`parent_size`) less its own margins (`margin`, their
 /// sums), its border box filling that block in the axis. A layout algorithm resolves the node's
