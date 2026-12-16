@@ -309,6 +309,27 @@ fn justify_shift(
     }
 }
 
+/// RINCH (rinch #2541): the inset-modified containing block an absolutely positioned box with
+/// both inline insets `auto` is aligned in by `justify` (see [`static_aligned_x`]), as lengths
+/// from the containing block's inline-start edge: `span` is the static-position rectangle and
+/// `cb` the containing block, physical left and right.
+fn static_inline_room(justify: BlockJustify, span: (f32, f32), cb: (f32, f32), direction: Direction) -> (f32, f32) {
+    let cb_width = cb.1 - cb.0;
+    let (start, end) = match direction {
+        Direction::Ltr => (span.0 - cb.0, span.1 - cb.0),
+        Direction::Rtl => (cb.1 - span.1, cb.1 - span.0),
+    };
+    if justify.fraction == 0.0 {
+        (start, cb_width)
+    } else if justify.fraction == 1.0 {
+        (0.0, end)
+    } else {
+        let centre = (start + end) / 2.0;
+        let half = f32_max(0.0, centre.min(cb_width - centre));
+        (centre - half, centre + half)
+    }
+}
+
 /// RINCH (rinch #2541): the border-box left of an absolutely positioned box with both inline
 /// insets `auto`, aligned by `justify` in its static-position rectangle `span` (the container's
 /// content box, physical left and right). css-position-3 §4.1 turns the rectangle into the
@@ -326,21 +347,11 @@ fn static_aligned_x(
     margin: (f32, f32),
     direction: Direction,
 ) -> f32 {
-    // Lengths from the containing block's inline-start edge.
-    let cb_width = cb.1 - cb.0;
-    let (start, end, margin_start, margin_end) = match direction {
-        Direction::Ltr => (span.0 - cb.0, span.1 - cb.0, margin.0, margin.1),
-        Direction::Rtl => (cb.1 - span.1, cb.1 - span.0, margin.1, margin.0),
+    let (margin_start, margin_end) = match direction {
+        Direction::Ltr => (margin.0, margin.1),
+        Direction::Rtl => (margin.1, margin.0),
     };
-    let (from, to) = if justify.fraction == 0.0 {
-        (start, cb_width)
-    } else if justify.fraction == 1.0 {
-        (0.0, end)
-    } else {
-        let centre = (start + end) / 2.0;
-        let half = f32_max(0.0, centre.min(cb_width - centre));
-        (centre - half, centre + half)
-    };
+    let (from, to) = static_inline_room(justify, span, cb, direction);
     let free_space = to - from - width - margin_start - margin_end;
     let box_start = from + justify.offset(free_space) + margin_start;
     match direction {

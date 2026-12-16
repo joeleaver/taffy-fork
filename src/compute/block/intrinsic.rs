@@ -271,6 +271,7 @@ fn width_beside_floats(tree: &mut impl LayoutBlockContainer, node_id: NodeId, qu
             available_space: query.item_available_space,
             vertical_margins_are_collapsible: Line::TRUE,
             known_height_is_outer: false,
+            block_stretch_ignores_margins: Line::FALSE,
         },
         Some(&mut ctx),
     )

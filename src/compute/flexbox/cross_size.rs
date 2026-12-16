@@ -228,6 +228,7 @@ fn hypothetical_cross_layout_input(
         },
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: false,
+        block_stretch_ignores_margins: Line::FALSE,
     }
 }
 
@@ -369,6 +370,7 @@ fn baseline_layout_input(
         },
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: false,
+        block_stretch_ignores_margins: Line::FALSE,
     }
 }
 

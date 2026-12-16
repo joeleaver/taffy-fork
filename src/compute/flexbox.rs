@@ -22,6 +22,7 @@ mod flexible_lengths;
 mod lines;
 mod main_size;
 mod setup;
+mod static_edge;
 use absolute::perform_absolute_layout_on_absolute_children;
 use alignment::{
     align_flex_lines_per_align_content, determine_container_cross_size, distribute_remaining_free_space,

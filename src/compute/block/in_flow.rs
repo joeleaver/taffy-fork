@@ -12,7 +12,7 @@ mod place;
 
 #[cfg(feature = "float_layout")]
 use super::float_items::lay_out_float_item;
-use super::min_max_keywords::with_min_max_keywords;
+use super::min_max_keywords::{has_block_stretch_min_max, stretch_block_margin_sum, with_min_max_keywords};
 #[cfg(feature = "float_layout")]
 use super::PendingFloat;
 use super::{justify_shift, resolve_stretch_height, BlockContext, BlockItem};
@@ -56,6 +56,11 @@ pub(super) struct FlowContainer {
     pub(super) direction: Direction,
     /// Whether the container's own top and bottom margins collapse with its children's
     pub(super) own_margins_collapse_with_children: Line<bool>,
+    /// RINCH (rinch #3824): which of an in-flow child's top and bottom margins a `stretch`
+    /// height, min or max height leaves out of the room it fills: those at an edge where the
+    /// container has no padding or border, in a container that is not a formatting context root
+    /// (Chrome 159). Passed to the child as [`LayoutInput::block_stretch_ignores_margins`].
+    pub(super) stretch_ignores_child_margins: Line<bool>,
     /// Whether the container is a scroll container
     #[cfg(feature = "content_size")]
     pub(super) is_scroll_container: bool,
@@ -504,10 +509,13 @@ fn in_flow_item_input(
                 },
             );
 
+        // RINCH (rinch #3824): the room a block-axis `stretch` fills leaves out only the margins
+        // at the container's edges that have padding or border (`stretch_ignores_child_margins`)
+        let stretch_y_margin_sum = stretch_block_margin_sum(item_non_auto_margin, c.stretch_ignores_child_margins);
         let keyword_height = resolve_stretch_height(
             item.size_style.height,
             c.container_percentage_resolution_height,
-            item_non_auto_margin.vertical_axis_sum(),
+            stretch_y_margin_sum,
         );
 
         // RINCH (rinch #1275): the item's `min-*`/`max-*` sizing keywords, its width ones in the
@@ -533,7 +541,7 @@ fn in_flow_item_input(
             Some(width),
             c.parent_size,
             c.available_space.map_width(|_| AvailableSpace::Definite(width)),
-            c.container_percentage_resolution_height.maybe_sub(item_non_auto_margin.vertical_axis_sum()),
+            c.container_percentage_resolution_height.maybe_sub(stretch_y_margin_sum),
             height.is_some(),
             sizes,
         );
@@ -559,6 +567,13 @@ fn in_flow_item_input(
         available_space: c.available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
         vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
         known_height_is_outer: false,
+        // Only an item with a `stretch` min or max height reads it, so only such an item is
+        // given it: every other item's cache key stays as it was
+        block_stretch_ignores_margins: if item.min_max_keywords && has_block_stretch_min_max(tree, item) {
+            c.stretch_ignores_child_margins
+        } else {
+            Line::FALSE
+        },
     };
 
     #[cfg(feature = "float_layout")]

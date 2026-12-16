@@ -8,6 +8,7 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
+use super::static_edge::{cross_static_edge, main_static_edge, static_offset, stretch_insets};
 use super::AlgoConstants;
 use crate::compute::common::alignment::resolve_self_alignment_safety;
 #[cfg(feature = "content_size")]
@@ -16,10 +17,7 @@ use crate::compute::common::sizing_keyword::{
     has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords,
 };
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
-use crate::style::{
-    AlignContentKeyword, AlignItemsKeyword, AlignSelf, AvailableSpace, Contain, CoreStyle, FlexboxItemStyle,
-    JustifyContent, Overflow, Position,
-};
+use crate::style::{AlignSelf, AvailableSpace, Contain, CoreStyle, FlexboxItemStyle, Overflow, Position};
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Layout, LayoutFlexboxContainer, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
@@ -57,6 +55,9 @@ struct AbsoluteChild {
     top: Option<f32>,
     /// The child's bottom inset
     bottom: Option<f32>,
+    /// RINCH (rinch #3824): the insets the room a `stretch` or `fit-content` size fills is the
+    /// containing block less ([`stretch_insets`])
+    stretch_inset: Rect<Option<f32>>,
     /// The child's raw size style
     size_style: Size<Dimension>,
     /// RINCH (rinch #1275): the child's `min_size` and `max_size` styles, where one of them is a
@@ -99,6 +100,8 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
         let Some(mut item) = resolve_absolute_child(tree, node, order, constants, inset_relative_size) else {
             continue;
         };
+        let inset = Rect { left: item.left, right: item.right, top: item.top, bottom: item.bottom };
+        item.stretch_inset = stretch_insets(constants, inset, item.align_self, inset_relative_size);
         // RINCH (rinch #1275): `min-width`/`max-width` sizing keywords, before anything is clamped
         if let Some(styles) = item.min_max_style {
             resolve_min_max_keywords(tree, &mut item, styles, AbsoluteAxis::Horizontal, None, inset_relative_size);
@@ -242,6 +245,7 @@ fn resolve_absolute_child(
         right,
         top,
         bottom,
+        stretch_inset: Rect { left, right, top, bottom },
         size_style,
         min_max_style,
         min_size,
@@ -264,7 +268,6 @@ fn resolve_min_max_keywords(
     known_width: Option<f32>,
     inset_relative_size: Size<f32>,
 ) {
-    let inset = Rect { left: item.left, right: item.right, top: item.top, bottom: item.bottom };
     (item.min_size, item.max_size) = resolve_absolute_min_max_keywords(
         tree,
         item.node,
@@ -272,7 +275,7 @@ fn resolve_min_max_keywords(
         axis,
         known_width,
         inset_relative_size,
-        (inset, item.margin),
+        (item.stretch_inset, item.margin),
         item.known_dimensions.get_abs(axis).is_some() || axis == AbsoluteAxis::Horizontal,
         (item.padding + item.border).sum_axes(),
         (item.min_size, item.max_size),
@@ -286,19 +289,7 @@ fn resolve_child_sizing_keywords(
     item: &mut AbsoluteChild,
     inset_relative_size: Size<f32>,
 ) {
-    let AbsoluteChild {
-        node: child,
-        size_style,
-        margin,
-        left,
-        right,
-        top,
-        bottom,
-        aspect_ratio,
-        min_size,
-        max_size,
-        ..
-    } = *item;
+    let AbsoluteChild { node: child, size_style, margin, stretch_inset, aspect_ratio, min_size, max_size, .. } = *item;
     let mut known_dimensions = item.known_dimensions;
     resolve_absolute_sizing_keywords(
         tree,
@@ -306,7 +297,7 @@ fn resolve_child_sizing_keywords(
         &mut known_dimensions,
         size_style,
         inset_relative_size,
-        Rect { left, right, top, bottom },
+        stretch_inset,
         margin,
         SizingMode::ContentSize,
     );
@@ -516,60 +507,21 @@ fn place_absolute_child(
                 - resolved_margin.main_end(constants.dir)
         }
     } else {
-        // Stretch is an invalid value for justify_content in the flexbox algorithm, so we
-        // treat it as if it wasn't set (and thus we default to FlexStart behaviour).
-        //
         // The `safe` overflow-position keyword is intentionally NOT applied here, even when
         // the abs-positioned item would overflow the main axis: Chrome does not apply safe
         // fallback to `justify-content` on absolutely-positioned flex items (only the
         // cross-axis `align-self` does so). Matching the layout authority over a strict
         // spec read keeps gentest fixtures green; reconsider if Chromium changes behavior.
-        // `start`/`end` are writing-mode relative (they flip for RTL but not for
-        // reversed flex-directions), whereas `flex-start`/`flex-end` and the
-        // distributed keywords' fallbacks are flex-relative.
-        let start_position = match constants.justify_content.unwrap_or(JustifyContent::FLEX_START).keyword() {
-            AlignContentKeyword::Start => !main_is_rtl,
-            AlignContentKeyword::End => main_is_rtl,
-            _ => true,
-        };
-        match (constants.justify_content.unwrap_or(JustifyContent::FLEX_START).keyword(), main_axis_flex_start_reversed)
-        {
-            (AlignContentKeyword::SpaceBetween, false)
-            | (AlignContentKeyword::Stretch, false)
-            | (AlignContentKeyword::FlexStart, false)
-            | (AlignContentKeyword::FlexEnd, true) => {
-                constants.content_box_inset.main_start(constants.dir) + resolved_margin.main_start(constants.dir)
-            }
-            (AlignContentKeyword::Start | AlignContentKeyword::End, _) => {
-                if start_position {
-                    constants.content_box_inset.main_start(constants.dir) + resolved_margin.main_start(constants.dir)
-                } else {
-                    constants.container_size.main(constants.dir)
-                        - constants.content_box_inset.main_end(constants.dir)
-                        - final_size.main(constants.dir)
-                        - resolved_margin.main_end(constants.dir)
-                }
-            }
-            (AlignContentKeyword::FlexEnd, false)
-            | (AlignContentKeyword::FlexStart, true)
-            | (AlignContentKeyword::Stretch, true)
-            | (AlignContentKeyword::SpaceBetween, true) => {
-                constants.container_size.main(constants.dir)
-                    - constants.content_box_inset.main_end(constants.dir)
-                    - final_size.main(constants.dir)
-                    - resolved_margin.main_end(constants.dir)
-            }
-            (AlignContentKeyword::SpaceEvenly, _)
-            | (AlignContentKeyword::SpaceAround, _)
-            | (AlignContentKeyword::Center, _) => {
-                (constants.container_size.main(constants.dir) + constants.content_box_inset.main_start(constants.dir)
-                    - constants.content_box_inset.main_end(constants.dir)
-                    - final_size.main(constants.dir)
-                    + resolved_margin.main_start(constants.dir)
-                    - resolved_margin.main_end(constants.dir))
-                    / 2.0
-            }
-        }
+        static_offset(
+            main_static_edge(constants, main_is_rtl, main_axis_flex_start_reversed),
+            constants.container_size.main(constants.dir),
+            (
+                constants.content_box_inset.main_start(constants.dir),
+                constants.content_box_inset.main_end(constants.dir),
+            ),
+            final_size.main(constants.dir),
+            (resolved_margin.main_start(constants.dir), resolved_margin.main_end(constants.dir)),
+        )
     };
 
     // Apply cross-axis alignment
@@ -599,49 +551,16 @@ fn place_absolute_child(
         let cross_overflows = final_size.cross(constants.dir) + resolved_margin.cross_axis_sum(constants.dir)
             > constants.container_size.cross(constants.dir) - constants.content_box_inset.cross_axis_sum(constants.dir);
         let cross_keyword = resolve_self_alignment_safety(align_self, cross_overflows);
-        // `start`/`end` (and `baseline`, whose static-position fallback is `start`) are
-        // writing-mode relative: they flip for RTL but not for `wrap-reverse`.
-        // `flex-start`/`flex-end` and the `stretch` fallback are flex-relative.
-        let start_position = match cross_keyword {
-            AlignItemsKeyword::Start | AlignItemsKeyword::Baseline => !cross_is_rtl,
-            AlignItemsKeyword::End => cross_is_rtl,
-            _ => true,
-        };
-        match (cross_keyword, cross_axis_flex_start_reversed) {
-            // Stretch alignment does not apply to absolutely positioned items
-            // See "Example 3" at https://www.w3.org/TR/css-flexbox-1/#abspos-items
-            // Note: Stretch should be FlexStart not Start when we support both
-            (AlignItemsKeyword::Start | AlignItemsKeyword::End | AlignItemsKeyword::Baseline, _) => {
-                if start_position {
-                    constants.content_box_inset.cross_start(constants.dir) + resolved_margin.cross_start(constants.dir)
-                } else {
-                    constants.container_size.cross(constants.dir)
-                        - constants.content_box_inset.cross_end(constants.dir)
-                        - final_size.cross(constants.dir)
-                        - resolved_margin.cross_end(constants.dir)
-                }
-            }
-            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, false) | (AlignItemsKeyword::FlexEnd, true) => {
-                constants.content_box_inset.cross_start(constants.dir) + resolved_margin.cross_start(constants.dir)
-            }
-            (AlignItemsKeyword::Stretch | AlignItemsKeyword::FlexStart, true) | (AlignItemsKeyword::FlexEnd, false) => {
-                constants.container_size.cross(constants.dir)
-                    - constants.content_box_inset.cross_end(constants.dir)
-                    - final_size.cross(constants.dir)
-                    - resolved_margin.cross_end(constants.dir)
-            }
-            (AlignItemsKeyword::Center, _) => {
-                (constants.container_size.cross(constants.dir) + constants.content_box_inset.cross_start(constants.dir)
-                    - constants.content_box_inset.cross_end(constants.dir)
-                    - final_size.cross(constants.dir)
-                    + resolved_margin.cross_start(constants.dir)
-                    - resolved_margin.cross_end(constants.dir))
-                    / 2.0
-            }
-            // SelfStart/SelfEnd are resolved to Start/End against the item's own direction
-            // where `align_self` is read above.
-            (AlignItemsKeyword::SelfStart | AlignItemsKeyword::SelfEnd, _) => unreachable!(),
-        }
+        static_offset(
+            cross_static_edge(cross_keyword, cross_is_rtl, cross_axis_flex_start_reversed),
+            constants.container_size.cross(constants.dir),
+            (
+                constants.content_box_inset.cross_start(constants.dir),
+                constants.content_box_inset.cross_end(constants.dir),
+            ),
+            final_size.cross(constants.dir),
+            (resolved_margin.cross_start(constants.dir), resolved_margin.cross_end(constants.dir)),
+        )
     };
 
     let location = match constants.is_row {

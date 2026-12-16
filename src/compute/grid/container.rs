@@ -145,7 +145,7 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
     let (min_size, max_size) =
-        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
+        with_own_stretch((min_size, max_size), &style, inputs, &|val, basis| tree.calc(val, basis));
     let mut preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()

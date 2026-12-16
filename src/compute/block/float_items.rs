@@ -88,6 +88,7 @@ fn float_item_input(
         // collapse with the margins of its children
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: false,
+        block_stretch_ignores_margins: Line::FALSE,
     };
     (inputs, item_non_auto_margin)
 }

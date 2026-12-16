@@ -62,6 +62,7 @@ fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> Layout
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: item.resolves_own_height
             && if constants.is_row { item.cross_is_outer } else { item.main_is_outer },
+        block_stretch_ignores_margins: Line::FALSE,
     }
 }
 

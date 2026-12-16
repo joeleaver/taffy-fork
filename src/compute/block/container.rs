@@ -83,7 +83,7 @@ pub(super) fn resolve_block_sizing(
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
     let (min_size, max_size) =
-        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
+        with_own_stretch((min_size, max_size), &style, inputs, &|val, basis| tree.calc(val, basis));
     let style_ratio_floor = style.ratio_height_is_content_floor();
     let style_height_is_auto =
         style.size().height.maybe_resolve(parent_size.height, |val, basis| tree.calc(val, basis)).is_none();
@@ -192,6 +192,9 @@ pub(super) struct InnerSetup {
     establishes_new_bfc: bool,
     /// Whether the container's own top and bottom margins collapse with its children's
     own_margins_collapse_with_children: Line<bool>,
+    /// RINCH (rinch #3824): which of an in-flow child's top and bottom margins a `stretch`
+    /// height, min or max height leaves out of its room (`FlowContainer`)
+    stretch_ignores_child_margins: Line<bool>,
     /// Whether the container's style keeps margins from collapsing through it
     has_styles_preventing_being_collapsed_through: bool,
     /// The container's `text-align`
@@ -265,7 +268,7 @@ pub(super) fn inner_setup(
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
     let (min_size, max_size) =
-        with_own_stretch((min_size, max_size), &style, parent_size, &|val, basis| tree.calc(val, basis));
+        with_own_stretch((min_size, max_size), &style, inputs, &|val, basis| tree.calc(val, basis));
 
     // css-sizing-4: a definite size in one axis transfers through `aspect-ratio`
     // to make the other definite. Deriving it from `known_dimensions` self-gates
@@ -323,6 +326,19 @@ pub(super) fn inner_setup(
             && border.bottom == 0.0
             && size.height.is_none(),
     };
+    // RINCH (rinch #3824): a child's margin at an edge where the container has no padding or
+    // border, in a container that is not a formatting context root, is not taken out of the room
+    // a block-axis `stretch` fills, whether or not it collapses there: Chrome 159 gives a
+    // `margin: 10px 0; min-height: stretch` child of a 300px block 300, of a block with a top
+    // border 290 and of a `flow-root` 280. The container's own height does not matter.
+    let stretch_ignores_child_margins = Line {
+        start: own_margins_collapse_with_children.start,
+        end: vertical_margins_are_collapsible.end
+            && !establishes_new_bfc
+            && style.position() == Position::Relative
+            && padding.bottom == 0.0
+            && border.bottom == 0.0,
+    };
     let has_styles_preventing_being_collapsed_through = !style.is_block()
         || block_ctx.is_bfc_root()
         || establishes_new_bfc
@@ -367,6 +383,7 @@ pub(super) fn inner_setup(
         is_scroll_container,
         establishes_new_bfc,
         own_margins_collapse_with_children,
+        stretch_ignores_child_margins,
         has_styles_preventing_being_collapsed_through,
         text_align,
         align_content,
@@ -504,6 +521,7 @@ pub(super) fn flow_container(
         text_align: setup.text_align,
         direction: setup.direction,
         own_margins_collapse_with_children: setup.own_margins_collapse_with_children,
+        stretch_ignores_child_margins: setup.stretch_ignores_child_margins,
         #[cfg(feature = "content_size")]
         is_scroll_container: setup.is_scroll_container,
     })

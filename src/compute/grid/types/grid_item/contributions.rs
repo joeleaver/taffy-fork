@@ -311,6 +311,7 @@ impl GridItem {
             available_space,
             vertical_margins_are_collapsible: Line::FALSE,
             known_height_is_outer: false,
+            block_stretch_ignores_margins: Line::FALSE,
         };
         // Kept apart from the cell's final layout, which this layout would otherwise evict on
         // every compute of its table (rinch #2598 review: a nested table paid twice per level).
@@ -490,19 +491,29 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+        let min_size = self
+            .min_size
+            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
+            .maybe_apply_aspect_ratio(self.aspect_ratio)
+            .maybe_add(box_sizing_adjustment)
+            .get(axis);
+        // RINCH (rinch #3824): a definite preferred size is clamped by the item's min and max
+        // sizes, as its min-content contribution is (css-grid-1 §6.6): a `height: 100px;
+        // max-height: 40px` item in an `auto` row is 40 tall, and so is the row (Chrome 159).
+        let max_size = self
+            .max_size
+            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
+            .maybe_apply_aspect_ratio(self.aspect_ratio)
+            .maybe_add(box_sizing_adjustment)
+            .get(axis);
         let explicit = self
             .size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(self.aspect_ratio)
             .maybe_add(box_sizing_adjustment)
             .get(axis)
-            .or_else(|| {
-                self.min_size
-                    .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(self.aspect_ratio)
-                    .maybe_add(box_sizing_adjustment)
-                    .get(axis)
-            })
+            .map(|size| size.maybe_min(max_size).maybe_max(min_size))
+            .or(min_size)
             .or_else(|| {
                 // RINCH (rinch #1275): a `min-width` sizing keyword is the item's used minimum
                 // width, which grows the flexible tracks it spans as a length would. A
