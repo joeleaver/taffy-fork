@@ -7,7 +7,9 @@ mod min_max_keywords;
 use super::alignment::align_item_within_area;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
-use crate::compute::common::sizing_keyword::{has_min_max_keyword, resolve_sizing_keyword, SizingKeywordResolution};
+use crate::compute::common::sizing_keyword::{
+    has_min_max_keyword, resolve_sizing_keyword, stretch_height_limits, SizingKeywordResolution,
+};
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow, Position};
 use crate::tree::{Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
@@ -102,10 +104,11 @@ pub(super) fn align_and_position_item(
     let Size { width, height } =
         Size { width, height: item.inherent_size.height }.maybe_apply_aspect_ratio(item.aspect_ratio);
 
-    // RINCH: a height from the stretch below, or measured for an absolutely positioned box, is
-    // imposed from outside the box ([`LayoutInput::known_height_is_outer`]; a table's wrapper,
-    // rinch #2596). One from its own size or a sizing keyword is not.
-    let height_is_outer = item.resolves_own_height && height.is_none() && !matches!(item.keyword_height, Some(Some(_)));
+    // RINCH: a table's height from anything but its own `height` is imposed from outside the box
+    // ([`LayoutInput::known_height_is_outer`]; a table's wrapper, rinch #2596): the stretch
+    // below, one measured for an absolutely positioned box, and a sizing keyword's, which is the
+    // room it fills or the table measured, its captions included (Chrome 159, rinch #3857).
+    let mut height_is_outer = item.resolves_own_height && height.is_none();
     let height = height.or_else(|| {
         if item.position == Position::Absolute && !item.resolves_own_height {
             if let (Some(_), Some(_)) = (item.inset_vertical.start, item.inset_vertical.end) {
@@ -177,9 +180,11 @@ pub(super) fn align_and_position_item(
         None => (min_size, max_size),
     };
     let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
-    // A table takes a stretch whole: its own min and max hold its table box, what is left of the
-    // stretch after its captions (Chrome 156, rinch #2596).
-    let height = if height_is_outer { unclamped_height } else { height };
+    // A table takes a stretch whole, and its own `height` as it is: it clamps its table box by its
+    // own min and max, a `stretch` one with its captions taken out of it (Chrome 159, rinch #2596,
+    // #3857). Clamped here, a 100px `height` under `min-height: stretch` came out at the room,
+    // as its table box's.
+    let height = if item.resolves_own_height { unclamped_height } else { height };
 
     // An absolutely positioned box (a table too, which its insets place only, rinch #2403) is
     // measured and laid out in the room its insets and margins leave in its area. Its measured
@@ -197,10 +202,19 @@ pub(super) fn align_and_position_item(
             item.item_room.map(AvailableSpace::Definite),
         );
         let clamped = measured.maybe_clamp(min_size, max_size);
-        Size {
-            width: Some(clamped.width),
-            height: Some(if height_is_outer { measured.height } else { clamped.height }),
-        }
+        // A table's height is its wrapper's: one it was handed, or the one it measured, clamped by
+        // its `stretch` min and max only, which are its wrapper's too. It resolves those itself
+        // but in an axis its insets leave static, whose room is found here (rinch #3857).
+        let height = match height {
+            Some(height) if height_is_outer => height,
+            _ if item.resolves_own_height => {
+                let (min, max) = stretch_height_limits(item.min_max_style, (min_size.height, max_size.height));
+                measured.height.maybe_clamp(min, max)
+            }
+            _ => clamped.height,
+        };
+        height_is_outer |= item.resolves_own_height;
+        Size { width: Some(clamped.width), height: Some(height) }
     } else {
         Size { width, height }
     };
@@ -209,11 +223,12 @@ pub(super) fn align_and_position_item(
 
     // Resolve final size
     let Size { mut width, mut height } = size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size);
-    // RINCH: a table is never shorter than its rows, whatever height its area hands it (rinch
-    // #2358), nor narrower than its columns' minimum, whatever width (rinch #2328, #2395): it
-    // overflows a smaller track, as in Chrome 156.
+    // RINCH: a table is as tall as it laid itself out: never shorter than its rows, whatever
+    // height its area hands it (rinch #2358), and its table box clamped by its own min and max
+    // under a wrapper's height it was handed (rinch #3857). It is never narrower than its columns'
+    // minimum, whatever width (rinch #2328, #2395): it overflows a smaller track, as in Chrome 156.
     if item.resolves_own_height {
-        height = f32_max(height, layout_output.size.height);
+        height = layout_output.size.height;
     }
     if item.resolves_own_width {
         width = f32_max(width, layout_output.size.width);

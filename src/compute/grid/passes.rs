@@ -6,21 +6,13 @@
 //! on the stack while it lays the items out.
 use super::container::Grid;
 use super::rescale_table_percent_columns;
-use super::table_rows::size_table_rows;
+use super::table_rows::{size_table_rows, TableHeight};
 use super::track_sizing::track_sizing_algorithm;
 use super::types::GridTrack;
 use crate::geometry::AbstractAxis;
 use crate::tree::{LayoutInput, LayoutPartialTreeExt};
+use crate::util::sys::f32_max;
 use crate::{CheapCloneStr, LayoutGridContainer};
-
-/// The height a table shares among its rows, and the limits its own min and max heights put on
-/// what is left of a height handed to its wrapper
-pub(super) struct TableHeight {
-    /// The height a table shares among its rows
-    height: Option<f32>,
-    /// The table's own min and max heights (content box)
-    limits: (Option<f32>, Option<f32>),
-}
 
 /// Run the track sizing algorithm for the inline axis, the first time; returns the sum of the
 /// columns' base sizes
@@ -58,17 +50,22 @@ pub(super) fn size_columns_initially<Tree: LayoutGridContainer>(
 /// The height a table's rows are sized against (see [`size_rows`])
 #[inline(never)]
 pub(super) fn table_height<S: CheapCloneStr>(grid: &Grid<S>, inputs: &LayoutInput) -> TableHeight {
-    // RINCH: a table sizes its rows as a table does.
-    // A height handed to the wrapper is shared as it was handed (the caption rows come out of it in
-    // `size_table_rows`, then the table's own min and max heights clamp what is left); the
-    // container's own clamp below is the wrapper's.
-    let table_height = if grid.height_holds_captions {
-        inputs.known_dimensions.height.map(|height| height - grid.content_box_inset.vertical_axis_sum())
-    } else {
-        grid.inner_node_size.height.or(grid.inner_min_size.height)
-    };
-    let table_height_limits = (grid.inner_min_size.height, grid.inner_max_size.height);
-    TableHeight { height: table_height, limits: table_height_limits }
+    // RINCH: a table sizes its rows as a table does. Its height is the one its parent handed it
+    // (its wrapper's, captions included, when [`Grid::height_holds_captions`]) or its own
+    // `height`, unclamped: `size_table_rows` takes the captions out of a wrapper's height and of a
+    // `stretch` min or max height, then clamps the table box by the limits (rinch #2596, #3857).
+    let inset = grid.content_box_inset.vertical_axis_sum();
+    let height = inputs
+        .known_dimensions
+        .height
+        .or(grid.preferred_size.height)
+        .map(|height| f32_max(height, grid.padding_border_size.height) - inset);
+    TableHeight {
+        height,
+        height_holds_captions: grid.height_holds_captions,
+        limits: (grid.inner_min_size.height, grid.inner_max_size.height),
+        limits_hold_captions: grid.stretch_height_limits,
+    }
 }
 
 /// Run the track sizing algorithm for the block axis (or, for a table, size its rows as a
@@ -88,8 +85,7 @@ pub(super) fn size_rows<Tree: LayoutGridContainer>(
             &mut grid.items,
             grid.inner_node_size,
             grid.final_row_counts.negative_implicit as usize,
-            table_height.height,
-            grid.height_holds_captions.then_some(table_height.limits),
+            table_height,
         );
     } else {
         track_sizing_algorithm(

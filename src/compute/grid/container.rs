@@ -50,6 +50,8 @@ pub(super) struct Grid<S: CheapCloneStr> {
     pub(super) preferred_size: Size<Option<f32>>,
     /// Whether a height the parent hands a table holds its captions
     pub(super) height_holds_captions: bool,
+    /// Whether a table's min and max heights are `stretch`, its wrapper's (rinch #3857)
+    pub(super) stretch_height_limits: (bool, bool),
     /// The space reserved for scrollbars in each axis
     pub(super) scrollbar_gutter: crate::geometry::Point<f32>,
     /// Whether the container is a scroll container
@@ -181,6 +183,9 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
     // or max height or flex basis, which are its table box's, the captions outside it (CSS 2.2 §17.4).
     // The parent says which ([`LayoutInput::known_height_is_outer`], rinch #2596).
     let height_holds_captions = inputs.known_height_is_outer && known_dimensions.height.is_some();
+    // RINCH: so is a `stretch` min or max height: it fills the room as the wrapper (Chrome 159,
+    // rinch #3857), where a length or percentage is the table box's.
+    let stretch_height_limits = (style.min_size().height.is_stretch(), style.max_size().height.is_stretch());
 
     // Scrollbar gutters are reserved when the `overflow` property is set to `Overflow::Scroll`.
     // However, the axis are switched (transposed) because a node that scrolls vertically needs
@@ -444,6 +449,7 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
         max_size,
         preferred_size,
         height_holds_captions,
+        stretch_height_limits,
         scrollbar_gutter,
         #[cfg(feature = "content_size")]
         is_scroll_container,

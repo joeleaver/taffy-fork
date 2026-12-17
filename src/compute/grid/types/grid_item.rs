@@ -59,6 +59,9 @@ pub(in super::super) struct GridItem {
     pub stretch_past_max_width: bool,
     /// RINCH: whether it is a table cell aligned by its row's baseline ([`GridItemStyle::table_row_baseline`])
     pub table_row_baseline: bool,
+    /// RINCH: whether it is a table that resolves its own height ([`GridItemStyle::resolves_own_height`]),
+    /// whose `height` and min height are its table box's, its captions outside them (rinch #3857)
+    pub resolves_own_height: bool,
     /// The items first baseline (horizontal)
     pub baseline: Option<f32>,
     /// Shim for baseline alignment that acts like an extra top margin
@@ -130,6 +133,7 @@ impl GridItem {
             justify_self: style.justify_self().or(parent_justify_items).unwrap_or(normal),
             stretch_past_max_width: style.stretch_past_max_width(),
             table_row_baseline: style.table_row_baseline(),
+            resolves_own_height: style.resolves_own_height(),
             baseline: None,
             baseline_shim: 0.0,
             row_indexes: Line { start: 0, end: 0 }, // Properly initialised later
