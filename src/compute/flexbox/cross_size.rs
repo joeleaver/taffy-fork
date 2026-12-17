@@ -65,10 +65,11 @@ pub(super) fn determine_hypothetical_cross_size(
 
         // RINCH: measured from the content is imposed from outside
         // ([`LayoutInput::known_height_is_outer`]); a size of its own is not.
-        child.cross_is_outer = inputs.cross.is_none();
+        let measures_table = table_measures_itself(constants, child);
+        child.cross_is_outer = inputs.cross.is_none() || measures_table;
         let child_inner_cross = match inputs.cross {
-            Some(cross) => cross,
-            None => {
+            Some(cross) if !measures_table => cross,
+            _ => {
                 let measured = tree
                     .compute_child_layout(child.node, hypothetical_cross_layout_input(constants, child, &inputs))
                     .size
@@ -136,6 +137,14 @@ fn resolve_cross_min_max_keywords(
     }
 }
 
+/// RINCH (rinch #3857): whether `child` is a table in a row, whose hypothetical height is always
+/// measured: it is its wrapper's, captions included, its table box's own `height` (the measure's
+/// known height) clamped by its own min and max.
+#[inline]
+fn table_measures_itself(constants: &AlgoConstants, child: &FlexItem) -> bool {
+    constants.is_row && child.resolves_own_height
+}
+
 /// The sizes and available space `child`'s hypothetical cross size is found from.
 #[inline]
 fn hypothetical_cross_inputs(
@@ -192,7 +201,17 @@ fn hypothetical_cross_inputs(
         && child.ratio_height_is_content_floor
         && child.aspect_ratio.is_some()
         && child.preferred_size.height.is_none();
-    let child_cross = if ratio_cross_is_floor { None } else { child_cross };
+    // RINCH: a table in a row resolves its own height from its `height`, min and max, its table
+    // box's (rinch #3857): it is measured at its `height`, unclamped, for its wrapper's
+    // (`measures_table`). Clamped here, a 100px one under `min-height: stretch` came out at the
+    // room, as its table box's, its captions on top.
+    let child_cross = if table_measures_itself(constants, child) {
+        child.size.cross(constants.dir).maybe_max(padding_border_sum)
+    } else if ratio_cross_is_floor {
+        None
+    } else {
+        child_cross
+    };
 
     HypotheticalCrossInputs {
         padding_border_sum,

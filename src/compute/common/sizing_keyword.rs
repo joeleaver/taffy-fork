@@ -259,6 +259,22 @@ pub(crate) fn with_own_stretch(
     (min_size, max_size)
 }
 
+/// RINCH (rinch #3857): which of a table's resolved min and max heights are its wrapper's: a
+/// `stretch` one, the room it fills, captions included (Chrome 159). A length or percentage is its
+/// table box's, which the table applies itself, so a parent clamps the wrapper's height it hands a
+/// table by these only.
+pub(crate) fn stretch_height_limits(
+    min_max_style: Option<(Size<Dimension>, Size<Dimension>)>,
+    (min, max): (Option<f32>, Option<f32>),
+) -> (Option<f32>, Option<f32>) {
+    match min_max_style {
+        Some((min_style, max_style)) => {
+            (min.filter(|_| min_style.height.is_stretch()), max.filter(|_| max_style.height.is_stretch()))
+        }
+        None => (None, None),
+    }
+}
+
 /// Resolve the sizing keywords (`min-content`, `max-content`, `fit-content`, `fit-content(...)`,
 /// and `stretch`) on the size styles of an absolutely positioned item, filling in the
 /// corresponding `known_dimensions` axes.
