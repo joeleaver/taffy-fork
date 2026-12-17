@@ -195,6 +195,8 @@ pub(super) fn generate_anonymous_flex_items(
                 resolves_own_width: child_style.resolves_own_width(),
                 main_is_outer: false,
                 cross_is_outer: false,
+                flex_basis_is_stretch: false,
+                min_height_is_stretch: child_style.resolves_own_height() && child_style.min_size().height.is_stretch(),
                 resolves_own_height: child_style.resolves_own_height(),
 
                 inset: child_style

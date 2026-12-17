@@ -201,10 +201,13 @@ pub(super) fn resolve_flexible_lengths(line: &mut FlexLine, constants: &AlgoCons
             child.violation = clamped - child.target_size.main(constants.dir);
             // RINCH: a flexed size is imposed from outside, also when its max size holds it (Chrome
             // 156 clamps a table's wrapper by it in the main axis), but not when its own min size
-            // does (its automatic minimum is its content's, which is outside). One flexing left at its
+            // does (its automatic minimum is its content's, which is outside), unless that is a
+            // `stretch`, the wrapper's (rinch #3857). One flexing left at its
             // hypothetical size keeps that size's provenance.
             if child.violation != 0.0 {
-                child.main_is_outer = child.violation < 0.0 || child.min_size.main(constants.dir).is_none();
+                child.main_is_outer = child.violation < 0.0
+                    || child.min_size.main(constants.dir).is_none()
+                    || child.min_height_is_stretch;
             } else if clamped != child.hypothetical_inner_size.main(constants.dir) {
                 child.main_is_outer = true;
             }
