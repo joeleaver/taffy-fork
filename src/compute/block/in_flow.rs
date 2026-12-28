@@ -490,11 +490,21 @@ fn in_flow_item_input(
         float_avoiding_placement(tree, item, item_non_auto_margin, c, s, block_ctx)
     };
 
+    // RINCH (rinch #3824): the room a block-axis `stretch` fills leaves out only the margins
+    // at the container's edges that have padding or border (`stretch_ignores_child_margins`)
+    let stretch_y_margin_sum = stretch_block_margin_sum(item_non_auto_margin, c.stretch_ignores_child_margins);
+    let keyword_height =
+        resolve_stretch_height(item.size_style.height, c.container_percentage_resolution_height, stretch_y_margin_sum);
+    // RINCH: a table resolves its own height, but a `height: stretch` is the room it fills, which
+    // it cannot find: it is handed that, as its wrapper's, captions included, and clamps its table
+    // box by its own min and max (Chrome 159 fills a 300px box, rinch #3857; it was ignored).
+    let table_stretch_height = keyword_height.filter(|_| item.resolves_own_height);
+
     // Tables and replaced elements are not stretch-sized: they resolve their own
     // size (for replaced elements an auto width resolves to the intrinsic size
     // <https://www.w3.org/TR/CSS22/visudet.html#block-replaced-width>)
     let known_dimensions = if item.is_table || item.is_replaced {
-        Size::NONE
+        Size { width: None, height: table_stretch_height }
     } else {
         // Items with a sizing keyword width (min-content, max-content, fit-content,
         // fit-content(...), stretch) resolve their width either directly or by measuring
@@ -508,15 +518,6 @@ fn in_flow_item_input(
                     }
                 },
             );
-
-        // RINCH (rinch #3824): the room a block-axis `stretch` fills leaves out only the margins
-        // at the container's edges that have padding or border (`stretch_ignores_child_margins`)
-        let stretch_y_margin_sum = stretch_block_margin_sum(item_non_auto_margin, c.stretch_ignores_child_margins);
-        let keyword_height = resolve_stretch_height(
-            item.size_style.height,
-            c.container_percentage_resolution_height,
-            stretch_y_margin_sum,
-        );
 
         // RINCH (rinch #1275): the item's `min-*`/`max-*` sizing keywords, its width ones in the
         // room it stretches to, then its height ones at the width they give it
@@ -548,7 +549,7 @@ fn in_flow_item_input(
 
         Size { width: Some(width), height }.maybe_clamp(min_size, max_size).map_height(|height| {
             if item.resolves_own_height {
-                None
+                table_stretch_height
             } else {
                 height
             }
@@ -566,7 +567,7 @@ fn in_flow_item_input(
         parent_size: c.parent_size,
         available_space: c.available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
         vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
-        known_height_is_outer: false,
+        known_height_is_outer: table_stretch_height.is_some(),
         // Only an item with a `stretch` min or max height reads it, so only such an item is
         // given it: every other item's cache key stays as it was
         block_stretch_ignores_margins: if item.min_max_keywords && has_block_stretch_min_max(tree, item) {

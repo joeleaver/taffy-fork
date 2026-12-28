@@ -63,13 +63,26 @@ impl Rowspan {
     }
 }
 
+/// The height a table shares among its rows (content box), and the limits its own min and max
+/// heights put on it
+pub(super) struct TableHeight {
+    /// The table's height: the one its parent handed it, or its own `height`, unclamped
+    pub(super) height: Option<f32>,
+    /// Whether `height` is its wrapper's, captions included (a height its parent handed it)
+    pub(super) height_holds_captions: bool,
+    /// The table's own min and max heights (content box)
+    pub(super) limits: (Option<f32>, Option<f32>),
+    /// Whether each limit is its wrapper's, captions included (a `stretch` min or max height,
+    /// Chrome 159, rinch #3857); a length or percentage is the table box's
+    pub(super) limits_hold_captions: (bool, bool),
+}
+
 /// Size the row tracks of a table. `axis_tracks` are the rows (gutters included, sized here
 /// from their fixed sizing functions), `other_axis_tracks` the columns, already sized.
-/// `negative_implicit` is the number of row tracks before the first grid line. `table_height`
-/// is the table's content-box height to share between its rows, when [`TableRows::sized`] and
-/// the table has a definite height. With `wrapper_height` (the table's content-box min and max
-/// heights) it is its wrapper's, a height its parent handed it: its captions are taken out of it,
-/// and those limits clamp what is left.
+/// `negative_implicit` is the number of row tracks before the first grid line. When
+/// [`TableRows::sized`], the rows share the table box's height: `table_height`'s height clamped by
+/// its limits, or its min height where it has no height, each a wrapper's with its captions taken
+/// out of it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn size_table_rows<Tree: LayoutPartialTree>(
     tree: &mut Tree,
@@ -79,8 +92,7 @@ pub(super) fn size_table_rows<Tree: LayoutPartialTree>(
     items: &mut [GridItem],
     inner_node_size: Size<Option<f32>>,
     negative_implicit: usize,
-    table_height: Option<f32>,
-    wrapper_height: Option<(Option<f32>, Option<f32>)>,
+    table_height: &TableHeight,
 ) {
     // Fixed sizing functions: a row's `height`, and the gutters.
     for track in axis_tracks.iter_mut() {
@@ -204,7 +216,7 @@ pub(super) fn size_table_rows<Tree: LayoutPartialTree>(
     }
 
     // A taller table's extra height goes to its body sections, then to their rows.
-    if let Some(height) = table_height.filter(|_| table.sized) {
+    if let Some(height) = table_box_height(table_height, &rows, kind).filter(|_| table.sized) {
         let body: Vec<usize> = (0..count).filter(|&k| !kind(k).caption).collect();
         // Sections: runs of rows of one section, with the gaps inside them, as tall as their
         // rows were before the spanning cells grew them.
@@ -227,16 +239,6 @@ pub(super) fn size_table_rows<Tree: LayoutPartialTree>(
         let between: f32 =
             sections.iter().skip(1).map(|(ids, _, _)| gap(ids[0].saturating_sub(1), axis_tracks)).sum::<f32>();
         let least: f32 = sections.iter().map(|s| s.1).sum();
-        // A caption is outside the table box: a height handed to the table's wrapper holds them
-        // (no gutter separates them from the rows), and the table's own min and max heights apply
-        // to what is left; its own `height` holds none.
-        let height = match wrapper_height {
-            Some((min, max)) => {
-                let captions: f32 = (0..count).filter(|&k| kind(k).caption).map(|k| rows[k].size).sum();
-                (height - captions).maybe_clamp(min, max)
-            }
-            None => height,
-        };
         let extra = height - between - least;
         if extra > 0.0 && !sections.is_empty() {
             let any_body = sections.iter().any(|s| s.2);
@@ -309,5 +311,24 @@ fn distribute_excess(rows: &mut [Row], ids: &[usize], target: f32, rowspan: bool
     }
     for &k in &non_empty {
         rows[k].size += extra * rows[k].size / total;
+    }
+}
+
+/// The height a table's rows share, its table box's (content box): its height clamped by its
+/// min and max heights, or its min height where it has no height. A caption is outside the table
+/// box, so a height or limit that is the wrapper's (one its parent handed it, a `stretch` min or
+/// max) holds the captions, which no gutter separates from the rows: they are taken out of it
+/// first (Chrome 159; rinch #2596, #3857). Its own `height`, a length or a percentage limit holds
+/// none.
+fn table_box_height(table_height: &TableHeight, rows: &[Row], kind: impl Fn(usize) -> TableRow) -> Option<f32> {
+    let captions: f32 = (0..rows.len()).filter(|&k| kind(k).caption).map(|k| rows[k].size).sum();
+    let table_box = |height: f32, holds_captions: bool| if holds_captions { height - captions } else { height };
+    let (min, max) = table_height.limits;
+    let (min_holds, max_holds) = table_height.limits_hold_captions;
+    let min = min.map(|min| table_box(min, min_holds));
+    let max = max.map(|max| table_box(max, max_holds));
+    match table_height.height {
+        Some(height) => Some(table_box(height, table_height.height_holds_captions).maybe_clamp(min, max)),
+        None => min,
     }
 }

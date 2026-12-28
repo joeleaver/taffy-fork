@@ -528,6 +528,13 @@ impl GridItem {
                 self.min_max_keywords(tree, axis, grid_area_size, None, AvailableSpace::MinContent).0
             })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
+        // RINCH: a table's `height` and min height are its table box's, so its outer size in the
+        // block axis, its captions included, is measured, at them (rinch #3857). As the box's, a
+        // `height: 400px; max-height: stretch` table under 35px of captions sized its `auto` row
+        // 400, and its max height, that row, cut it to 400 where Chrome 159 makes both 435.
+        if explicit.is_some() && axis == AbstractAxis::Block && self.resolves_own_height {
+            return None;
+        }
         if explicit.is_some() {
             return explicit;
         }

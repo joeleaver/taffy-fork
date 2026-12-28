@@ -380,6 +380,7 @@ fn flex_basis(
         match resolve_sizing_keyword(flex_basis_style, main_stretch_size, percent_resolution_main_size) {
             Some(SizingKeywordResolution::Exact(size)) => {
                 child.flex_basis_is_definite = true;
+                child.flex_basis_is_stretch = flex_basis_style.is_stretch();
                 return FlexBasis::Resolved(size);
             }
             Some(SizingKeywordResolution::Measure(available)) => Some(available),
@@ -396,6 +397,7 @@ fn flex_basis(
         match resolve_sizing_keyword(child.size_style.main(dir), main_stretch_size, percent_resolution_main_size) {
             Some(SizingKeywordResolution::Exact(size)) => {
                 child.flex_basis_is_definite = true;
+                child.flex_basis_is_stretch = child.size_style.main(dir).is_stretch();
                 return FlexBasis::Resolved(size);
             }
             Some(SizingKeywordResolution::Measure(available)) => Some(available),
@@ -542,12 +544,13 @@ fn hypothetical_main_size(constants: &AlgoConstants, child: &mut FlexItem, input
     // RINCH: imposed from outside ([`LayoutInput::known_height_is_outer`], rinch #2596) when
     // measured from the content, raised to its automatic minimum (its content) or held by its
     // max size, which Chrome 156 applies to a table's wrapper in the main axis; not when it is
-    // its own basis or size, or raised to its own min size.
+    // its own basis or size, or raised to its own min size. A `stretch` basis or min height is
+    // the room the table fills, its wrapper's (Chrome 159, rinch #3857).
     child.main_is_outer = if hypothetical_inner_size == child.flex_basis {
-        !child.flex_basis_is_definite
+        !child.flex_basis_is_definite || (child.flex_basis_is_stretch && child.resolves_own_height)
     } else if hypothetical_inner_size < child.flex_basis {
         true
     } else {
-        child.min_size.main(constants.dir).is_none()
+        child.min_size.main(constants.dir).is_none() || child.min_height_is_stretch
     };
 }

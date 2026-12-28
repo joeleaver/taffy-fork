@@ -84,6 +84,12 @@ struct FlexItem {
     main_is_outer: bool,
     /// RINCH: the same for its cross size (a table in a row: stretched or measured)
     cross_is_outer: bool,
+    /// RINCH (rinch #3857): whether it is a table whose flex basis is a `stretch` height, the
+    /// room it fills, its wrapper's: in a column, a main size that is that basis is outer
+    flex_basis_is_stretch: bool,
+    /// RINCH (rinch #3857): whether it is a table whose `min-height` is `stretch`, its wrapper's:
+    /// in a column, a main size its min holds is outer
+    min_height_is_stretch: bool,
     /// RINCH: `FlexboxItemStyle::resolves_own_height`: a table, the one reader of those two
     resolves_own_height: bool,
     /// The cross-alignment of this item

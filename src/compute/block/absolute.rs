@@ -8,7 +8,7 @@ use super::{static_aligned_x, static_inline_room, BlockItem};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{
-    has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords,
+    has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords, stretch_height_limits,
 };
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{AvailableSpace, CoreStyle, Overflow, Position};
@@ -47,7 +47,7 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
         fill_size_from_insets(&mut child, area_size);
 
         let unclamped_size = match (child.known_dimensions.width, child.known_dimensions.height) {
-            (Some(width), Some(height)) => Size { width, height },
+            (Some(width), Some(height)) if !child.table_height_is_box => Size { width, height },
             _ => measure_absolute_child(tree, item.node_id, &child, area_size),
         };
         // RINCH (rinch #1275): `min-height`/`max-height` sizing keywords, at the child's width
@@ -109,6 +109,9 @@ struct AbsoluteChild {
     known_dimensions: Size<Option<f32>>,
     /// Whether the child resolves its own height (a table)
     resolves_own_height: bool,
+    /// RINCH (rinch #3857): whether the child is a table whose known height is its own `height`,
+    /// its table box's: it is measured for its wrapper's
+    table_height_is_box: bool,
     /// Whether the child resolves its own width (a table)
     resolves_own_width: bool,
     /// The room for the child's border box, its horizontal margins out
@@ -171,7 +174,15 @@ fn resolve_absolute_child(
             aspect_ratio,
         )
         .maybe_add(box_sizing_adjustment);
-    let known_dimensions = style_size.maybe_clamp(min_size, max_size);
+    // RINCH: a table's `height` is its table box's, which it clamps by its own min and max: it is
+    // not clamped here, and the table is measured at it for its wrapper's, captions included
+    // (`table_height_is_box`, rinch #3857). Clamped here, a 100px `height` under `min-height:
+    // stretch` came out at the room, as its table box's, its captions on top.
+    let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
+    let table_height_is_box = child_style.resolves_own_height() && style_size.height.is_some();
+    if child_style.resolves_own_height() {
+        known_dimensions.height = style_size.height;
+    }
     let min_max_style = has_min_max_keyword(child_style.min_size(), child_style.max_size())
         .then(|| (child_style.min_size(), child_style.max_size()));
     let resolves_own_height = child_style.resolves_own_height();
@@ -194,6 +205,7 @@ fn resolve_absolute_child(
         max_size,
         known_dimensions,
         resolves_own_height,
+        table_height_is_box,
         resolves_own_width,
         area_width_less_margins: 0.0,
     })
@@ -223,7 +235,12 @@ fn resolve_min_max_keywords(
         (child.padding + child.border).sum_axes(),
         (child.min_size, child.max_size),
     );
+    // A table's height from a sizing keyword is its wrapper's: it clamps its table box itself
+    let height = child.known_dimensions.height;
     child.known_dimensions = child.known_dimensions.maybe_clamp(child.min_size, child.max_size);
+    if child.resolves_own_height {
+        child.known_dimensions.height = height;
+    }
 }
 
 /// Resolve the sizing keywords in an absolutely positioned child's size styles into its known
@@ -244,10 +261,16 @@ fn resolve_child_sizing_keywords(
         child.margin,
         SizingMode::ContentSize,
     );
+    // A table's keyword height is its wrapper's, the room it fills or the height it measured:
+    // it clamps its table box itself (rinch #3857)
+    let keyword_height = child.known_dimensions.height;
     child.known_dimensions = child
         .known_dimensions
         .maybe_apply_aspect_ratio_except_floor(child.aspect_ratio, child.ratio_height_is_content_floor)
         .maybe_clamp(child.min_size, child.max_size);
+    if child.resolves_own_height {
+        child.known_dimensions.height = keyword_height;
+    }
 }
 
 /// RINCH (rinch #3824): `inset`, an absolutely positioned child's insets, with an axis whose
@@ -375,7 +398,11 @@ fn measure_absolute_child(
 fn measured_absolute_child_size(child: &AbsoluteChild, measured_size: Size<f32>) -> Size<f32> {
     let known_dimensions = child.known_dimensions;
     let box_sizing_adjustment = child.box_sizing_adjustment;
-    let size = known_dimensions.unwrap_or(measured_size);
+    let mut size = known_dimensions.unwrap_or(measured_size);
+    if child.table_height_is_box {
+        // A table measured at its own `height`: its wrapper's, captions included (rinch #3857)
+        size.height = measured_size.height;
+    }
     // RINCH (#1562, #1570): a height still unknown comes through the ratio from the
     // width (declared, from the insets or from the content), outright or as a floor
     // under the content's height. A leaf measured in `ContentSize` mode does not
@@ -397,11 +424,14 @@ fn measured_absolute_child_size(child: &AbsoluteChild, measured_size: Size<f32>)
 fn clamp_absolute_child_size(child: &AbsoluteChild, unclamped_size: Size<f32>) -> (Size<f32>, bool) {
     // RINCH: a height measured from the box, not resolved from its own sizes, is imposed from
     // outside it ([`LayoutInput::known_height_is_outer`]; a table's wrapper, rinch #2596).
+    // A table's height here is always its wrapper's: measured, or a sizing keyword's (rinch
+    // #3857). It applies its own min and max to its table box, so only a `stretch` one, its
+    // wrapper's, clamps it here: the room is found here when its insets are `auto`.
     let mut final_size = unclamped_size.maybe_clamp(child.min_size, child.max_size);
-    let height_is_outer = child.resolves_own_height && child.known_dimensions.height.is_none();
+    let height_is_outer = child.resolves_own_height;
     if height_is_outer {
-        // A table measures its own min and max on its table box: not clamped again.
-        final_size.height = unclamped_size.height;
+        let (min, max) = stretch_height_limits(child.min_max_style, (child.min_size.height, child.max_size.height));
+        final_size.height = unclamped_size.height.maybe_clamp(min, max);
     }
     (final_size, height_is_outer)
 }
@@ -444,20 +474,17 @@ fn place_absolute_child(
 ) {
     let margin = child.margin;
     let Rect { left, right, top, bottom } = child.inset;
-    // RINCH: an absolutely positioned table is never shorter than its rows, whatever height
-    // its `height` gives it (Chrome 156, rinch #2358), nor narrower than its columns' minimum,
-    // whatever its `width` (rinch #2328). Its insets do not size it (above, rinch #2403).
+    // RINCH: an absolutely positioned table is never narrower than its columns' minimum, whatever
+    // its `width` (rinch #2328). It is as tall as it laid itself out: never shorter than its rows
+    // (Chrome 156, rinch #2358), and its table box clamped by its own min and max under the
+    // wrapper's height it was handed (rinch #3857). Its insets do not size it (above, rinch #2403).
     let final_size = Size {
         width: if child.resolves_own_width {
             f32_max(final_size.width, layout_output.size.width)
         } else {
             final_size.width
         },
-        height: if child.resolves_own_height {
-            f32_max(final_size.height, layout_output.size.height)
-        } else {
-            final_size.height
-        },
+        height: if child.resolves_own_height { layout_output.size.height } else { final_size.height },
     };
 
     let non_auto_margin = Rect {
