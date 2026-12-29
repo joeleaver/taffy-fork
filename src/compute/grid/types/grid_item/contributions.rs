@@ -540,6 +540,14 @@ impl GridItem {
                 }
                 self.min_max_keywords(tree, axis, grid_area_size, None, AvailableSpace::MinContent).0
             })
+            .or_else(|| {
+                // RINCH (rinch #3857): a percentage or `stretch` min size of an area with no size yet
+                // is not `auto`: it is zero while the tracks are sized, and the item's padding and
+                // border are left (css-sizing-3 §5.2.1). Taken as `auto`, a `min-height: 100%` item
+                // grew a `1fr` row to its content, past a 300px grid, where Chrome 159 does not.
+                let min_size = self.min_size.get(axis);
+                (min_size.into_raw().uses_percentage() || min_size.is_stretch()).then(|| padding_border_size.get(axis))
+            })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
         if explicit.is_some() {
             return explicit;

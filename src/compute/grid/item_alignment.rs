@@ -179,6 +179,12 @@ pub(super) fn align_and_position_item(
         }
         None => (min_size, max_size),
     };
+    // A content keyword's min height over the max is the height, and the item is laid out at it: laid
+    // out at its own, it is held by the max, which its style has and the keyword's height it has not.
+    let height = height.or(match (item.min_max_style, min_size.height, max_size.height) {
+        (Some(_), Some(min), Some(max)) if max <= min => Some(min),
+        _ => None,
+    });
     let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
     // A table takes a stretch whole, and its own `height` as it is: it clamps its table box by its
     // own min and max, a `stretch` one with its captions taken out of it (Chrome 159, rinch #2596,

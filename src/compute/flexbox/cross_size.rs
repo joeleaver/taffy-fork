@@ -390,7 +390,10 @@ fn baseline_layout_input(
             },
         },
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: is_column_table(constants.dir, child),
+        // RINCH: as the item is laid out in the end: a table's hypothetical height is its wrapper's,
+        // captions included. As its table box's, a bottom caption put the baseline of a table with no
+        // line in its cells one caption too low (rinch #3857).
+        known_height_is_outer: child.resolves_own_height && (!constants.is_row || child.cross_is_outer),
         parent_applies_height_styles: is_column_table(constants.dir, child),
         block_stretch_ignores_margins: Line::FALSE,
     }

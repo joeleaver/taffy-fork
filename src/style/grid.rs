@@ -2008,6 +2008,14 @@ pub struct TableRows {
     pub wrapper_heights: WrapperHeights,
 }
 
+impl TableRows {
+    /// Whether the row `index` rows after the first grid line is a caption's
+    #[cfg(feature = "grid")]
+    pub(crate) fn is_caption(&self, index: i16) -> bool {
+        usize::try_from(index).ok().and_then(|index| self.rows.get(index)).is_some_and(|row| row.caption)
+    }
+}
+
 /// RINCH: which of a table's `height`, `min-height` and `max-height` hold its captions
 /// ([`TableRows::wrapper_heights`])
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]

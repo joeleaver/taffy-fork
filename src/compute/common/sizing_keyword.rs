@@ -61,7 +61,10 @@ pub(crate) fn resolve_sizing_keyword(
 ///
 /// The item is measured in [`SizingMode::ContentSize`], so its own `width`/`height` does not
 /// stand in for the size of its content: a `height: 10px; min-height: min-content` box holding
-/// 40px of content is 40 tall, in Chrome 159 too.
+/// 40px of content is 40 tall, in Chrome 159 too. In the block axis it is measured without the
+/// parent's height, which its content's height does not depend on: its own `max-height: 40%`,
+/// resolved against that, held the content it measures, and a `min-height: min-content` with it,
+/// where a min height wins over a max (rinch #3857).
 ///
 /// Returns `None` when `style` is not a sizing keyword, which the caller resolves as a length,
 /// percentage or `auto` as before.
@@ -87,13 +90,15 @@ pub(crate) fn resolve_min_max_keyword(
         CompactLength::STRETCH_TAG => return stretch_size.map(|size| f32_max(size, 0.0)),
         _ => return None,
     };
-    let (known_dimensions, available_space) = match axis {
+    let (known_dimensions, parent_size, available_space) = match axis {
         AbsoluteAxis::Horizontal => (
             Size { width: None, height: known_dimensions.height },
+            parent_size,
             Size { width: available, height: available_space.height },
         ),
         AbsoluteAxis::Vertical => (
             Size { width: known_dimensions.width, height: None },
+            Size { width: parent_size.width, height: None },
             Size {
                 width: known_dimensions.width.map(AvailableSpace::Definite).unwrap_or(available_space.width),
                 height: available,

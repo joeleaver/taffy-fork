@@ -304,3 +304,166 @@ fn a_row_aligns_a_stretched_table_at_its_own_height() {
         assert_eq!(tree.unrounded_layout(table).location.y, expected, "{captions} {max}");
     }
 }
+
+/// A table is aligned by its first row's bottom, its captions passed over: beside an 8px box in a
+/// `baseline` row or grid, one of `height: 150px` puts that box's bottom at 150, or at 170 under its
+/// 20px caption, and one in a box of its own does too. With two rows it is the first one's bottom, a
+/// cell spanning both or not. With captions alone it is the wrapper's.
+#[test]
+fn a_tables_baseline_is_its_first_rows() {
+    let baseline = Some(AlignItems::BASELINE);
+    let row = Style { align_items: baseline, ..parent(Display::Flex, length(300.0)) };
+    let grid = Style {
+        align_items: baseline,
+        grid_template_columns: vec![auto(), auto()],
+        ..parent(Display::Grid, length(300.0))
+    };
+    let below = [BODY, CAPTION];
+    let cases: [(&str, &[TableRow], bool, f32); 7] = [
+        ("no caption", &[BODY], false, 150.0),
+        ("a caption on top", &[CAPTION, BODY], false, 170.0),
+        ("a caption below", &below, false, 150.0),
+        ("both", &[CAPTION, BODY, CAPTION], false, 170.0),
+        ("two rows", &[CAPTION, BODY, BODY, CAPTION], false, 95.0),
+        ("two rows, a cell spanning both", &[CAPTION, BODY, BODY, CAPTION], true, 95.0),
+        ("no row", &[CAPTION, CAPTION], false, 40.0),
+    ];
+    for (name, rows, spanning, expected) in cases {
+        for container in [&row, &grid] {
+            for wrapped in [None, Some(parent(Display::Block, auto())), Some(column(auto()))] {
+                let mut tree: TaffyTree<()> = TaffyTree::new();
+                let mut children = Vec::new();
+                if spanning {
+                    let span = Style {
+                        grid_row: Line { start: line(2), end: span(2) },
+                        grid_column: Line { start: line(1), end: span(1) },
+                        ..Default::default()
+                    };
+                    children.push(tree.new_leaf(span).unwrap());
+                }
+                for (i, row) in rows.iter().enumerate() {
+                    let cell = cell(&mut tree, i as i16 + 1, if row.caption { 20.0 } else { 30.0 });
+                    if spanning {
+                        let mut style = tree.style(cell).unwrap().clone();
+                        style.grid_column = Line { start: line(2), end: span(1) };
+                        tree.set_style(cell, style).unwrap();
+                    }
+                    children.push(cell);
+                }
+                let has_row = rows.iter().any(|row| !row.caption);
+                let style = Style {
+                    display: Display::Grid,
+                    item_is_table: true,
+                    proportional_column_sizing: true,
+                    grid_template_columns: vec![auto(); if spanning { 2 } else { 1 }],
+                    table_rows: Some(TableRows { rows: rows.to_vec(), sized: true, ..Default::default() }),
+                    size: Size { width: auto(), height: if has_row { length(150.0) } else { auto() } },
+                    ..Default::default()
+                };
+                let table = tree.new_with_children(style, &children).unwrap();
+                let context = format!("{name}, {:?}, {:?}", container.display, wrapped.as_ref().map(|w| w.display));
+                let item = match wrapped {
+                    Some(wrapper) => {
+                        let wrapper = Style { size: Size::auto(), align_items: None, ..wrapper };
+                        tree.new_with_children(wrapper, &[table]).unwrap()
+                    }
+                    None => table,
+                };
+                let beside = tree
+                    .new_leaf(Style { size: Size { width: length(10.0), height: length(8.0) }, ..Default::default() })
+                    .unwrap();
+                let root = tree.new_with_children(container.clone(), &[beside, item]).unwrap();
+                tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+                assert_eq!(tree.unrounded_layout(item).location.y, 0.0, "{context}");
+                assert_eq!(tree.unrounded_layout(beside).location.y + 8.0, expected, "{context}");
+            }
+        }
+    }
+}
+
+/// A percentage or `stretch` min size is not `auto`: against a track with no size yet it is zero, and
+/// a `1fr` row of a 300px grid is not grown to its content. That is a column flex container holding a
+/// `height: 260px; max-height: 50%` table (295 tall with its captions, counted before its max height
+/// has a height to resolve against), and any other box; in a column too.
+#[test]
+fn a_percentage_minimum_does_not_grow_a_flexible_track() {
+    let mins: [(&str, Dimension, f32); 5] = [
+        ("auto", auto(), 295.0),
+        ("0", length(0.0), 292.0),
+        ("100%", percent(1.0), 292.0),
+        ("50%", percent(0.5), 292.0),
+        ("stretch", Dimension::stretch(), 292.0),
+    ];
+    for (name, min, expected) in mins {
+        for (kind, vertical) in [("table", true), ("row", true), ("column", false)] {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let content = if kind == "table" {
+                let limit = |s: &mut Style| {
+                    s.size.height = length(260.0);
+                    s.max_size.height = percent(0.5);
+                };
+                table(&mut tree, true, limit).0
+            } else {
+                let size = Size { width: length(295.0), height: length(295.0) };
+                tree.new_leaf(Style { size, ..Default::default() }).unwrap()
+            };
+            let mut item = if kind == "table" { column(auto()) } else { Style::default() };
+            item.size = Size::auto();
+            let tracks = vec![fr(1.0), auto()];
+            let mut grid = Style { display: Display::Grid, ..Default::default() };
+            if vertical {
+                item.min_size.height = min;
+                grid.size = Size { width: length(400.0), height: length(300.0) };
+                grid.grid_template_rows = tracks;
+            } else {
+                item.min_size.width = min;
+                grid.size = Size { width: length(300.0), height: length(400.0) };
+                grid.grid_template_columns = tracks;
+            }
+            let item = tree.new_with_children(item, &[content]).unwrap();
+            let size = Size { width: length(8.0), height: length(8.0) };
+            let last = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
+            let root = tree.new_with_children(grid, &[item, last]).unwrap();
+            tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+            let at = tree.unrounded_layout(last).location;
+            assert_eq!(if vertical { at.y } else { at.x }, expected, "min {name}, {kind}");
+            if kind == "table" {
+                assert_eq!(tree.unrounded_layout(content).size.height, expected / 2.0, "min {name}, {kind}");
+            }
+        }
+    }
+}
+
+/// A grid item's `min-height: min-content` is its content's height whatever its own percentage max
+/// height, stretched to its row or not: the min wins (Chrome 159). The item is measured again once its row has a height, and that measure, kept apart
+/// from the one before it, was held by the max.
+#[test]
+fn a_content_minimum_wins_over_a_percentage_maximum() {
+    let row = |height, align_items| Style {
+        grid_template_rows: vec![fr(1.0), auto()],
+        align_items,
+        ..parent(Display::Grid, height)
+    };
+    let start = Some(AlignItems::START);
+    let containers = [row(length(300.0), None), row(length(300.0), start), row(auto(), None), row(auto(), start)];
+    for container in containers {
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let size = Size { width: length(10.0), height: length(120.0) };
+            let content = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
+            let style = Style {
+                display,
+                min_size: Size { width: auto(), height: Dimension::min_content() },
+                max_size: Size { width: auto(), height: percent(0.4) },
+                ..Default::default()
+            };
+            let item = tree.new_with_children(style, &[content]).unwrap();
+            let size = Size { width: length(12.0), height: length(8.0) };
+            let last = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
+            let root = tree.new_with_children(container.clone(), &[item, last]).unwrap();
+            tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+            let height = tree.unrounded_layout(item).size.height;
+            assert_eq!(height, 120.0, "{display:?}, {:?}, {:?}", container.size.height, container.align_items);
+        }
+    }
+}
