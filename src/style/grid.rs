@@ -1627,6 +1627,15 @@ impl TryFrom<&str> for RepetitionCount {
         }
     }
 }
+/// The keywords alone, as `TryFrom<&str>` takes them. With the `parse` feature, `FromStr` is the CSS
+/// parser's, which takes a count too.
+#[cfg(not(feature = "parse"))]
+impl core::str::FromStr for RepetitionCount {
+    type Err = InvalidStringRepetitionValue;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
 
 #[cfg(feature = "parse")]
 impl FromCss for RepetitionCount {

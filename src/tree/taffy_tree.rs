@@ -307,13 +307,24 @@ pub(crate) trait ViewMeasure<NodeContext> {
     fn leaf_places_floats(&self, leaf: NodeId, context: Option<&NodeContext>) -> bool;
 
     /// Measure the leaf `node_id`
+    #[cfg(feature = "block_layout")]
     fn measure(
         &mut self,
         inputs: LayoutInput,
         node_id: NodeId,
         context: Option<&mut NodeContext>,
         style: &Style,
-        #[cfg(feature = "block_layout")] block_ctx: Option<&mut BlockContext<'_>>,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput;
+
+    /// Measure the leaf `node_id`
+    #[cfg(not(feature = "block_layout"))]
+    fn measure(
+        &mut self,
+        inputs: LayoutInput,
+        node_id: NodeId,
+        context: Option<&mut NodeContext>,
+        style: &Style,
     ) -> LayoutOutput;
 }
 
