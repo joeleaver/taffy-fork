@@ -4,7 +4,7 @@ use crate::compute::common::sizing_keyword::with_own_stretch;
 #[cfg(feature = "content_size")]
 use crate::geometry::Rect;
 use crate::geometry::Size;
-use crate::style::{AvailableSpace, Overflow, Position};
+use crate::style::{AvailableSpace, Dimension, Overflow, Position};
 use crate::tree::{Baselines, CollapsibleMarginSet, RunMode};
 use crate::tree::{LayoutInput, LayoutOutput, SizingMode};
 use crate::util::debug::debug_log;
@@ -34,6 +34,22 @@ where
     let padding_border = padding + border;
     let pb_sum = padding_border.sum_axes();
     let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+
+    // RINCH (rinch #3857): an empty table is a leaf, and its parent leaves its min and max heights to it
+    // as to any other table: a `height: 150px; max-height: 80px` one is 80 tall in a row or a grid
+    // too. Whatever the sizing mode, as in `compute_grid_layout`; a column holds it itself.
+    if known_dimensions.height.is_some() && !inputs.parent_applies_height_styles && style.clamps_known_height() {
+        let size = style.size().maybe_resolve(parent_size, &resolve_calc_value);
+        let limit = |limit: Size<Dimension>| {
+            limit
+                .maybe_resolve(parent_size, &resolve_calc_value)
+                .maybe_transfer_aspect_ratio(size, style.aspect_ratio())
+                .maybe_add(box_sizing_adjustment)
+        };
+        let limits = (limit(style.min_size()), limit(style.max_size()));
+        let (min, max) = with_own_stretch(limits, style, &inputs, &resolve_calc_value);
+        known_dimensions.height = known_dimensions.height.maybe_clamp(min.height, max.height);
+    }
 
     // Resolve node's preferred/min/max sizes (width/heights) against the available space (percentages resolve to pixel values)
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
