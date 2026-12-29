@@ -107,11 +107,11 @@ pub trait CoreStyle {
     fn is_compressible_replaced(&self) -> bool {
         false
     }
-    /// RINCH: whether it is a table that clamps a height its parent hands it by its own min and max
-    /// heights ([`Style::table_rows`], sized), as its parent does not. [`crate::compute_leaf_layout`]
-    /// asks it for a table with nothing in it (rinch #3857).
+    /// RINCH: whether it is a table ([`Style::table_rows`], sized), which holds its height by its own
+    /// min and max heights, measured or handed to it, as its parent does not.
+    /// [`crate::compute_leaf_layout`] asks it for a table with nothing in it (rinch #3857).
     #[inline(always)]
-    fn clamps_known_height(&self) -> bool {
+    fn applies_own_height_limits(&self) -> bool {
         false
     }
     /// Which box do size styles apply to
@@ -987,7 +987,7 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
         self.item_is_replaced
     }
     #[inline(always)]
-    fn clamps_known_height(&self) -> bool {
+    fn applies_own_height_limits(&self) -> bool {
         #[cfg(feature = "grid")]
         return self.table_rows.as_ref().is_some_and(|t| t.sized);
         #[cfg(not(feature = "grid"))]
@@ -1067,8 +1067,8 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
         (*self).is_compressible_replaced()
     }
     #[inline(always)]
-    fn clamps_known_height(&self) -> bool {
-        (*self).clamps_known_height()
+    fn applies_own_height_limits(&self) -> bool {
+        (*self).applies_own_height_limits()
     }
     #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {

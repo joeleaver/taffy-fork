@@ -468,9 +468,23 @@ fn a_content_minimum_wins_over_a_percentage_maximum() {
     }
 }
 
+/// A table with no row and no caption, with `extra` said of its style
+fn empty_table(tree: &mut TaffyTree<()>, extra: impl Fn(&mut Style)) -> NodeId {
+    let mut style = Style {
+        display: Display::Grid,
+        item_is_table: true,
+        proportional_column_sizing: true,
+        table_rows: Some(TableRows { sized: true, ..Default::default() }),
+        ..Default::default()
+    };
+    extra(&mut style);
+    tree.new_leaf(style).unwrap()
+}
+
 /// A table with nothing in it, a leaf, holds the height its parent hands it by its own min and max
 /// heights as any table does: beside an 8px box in a 120px container. A grid's `50%` is of its row,
-/// 150px tall for the table's `height`.
+/// 150px tall for the table's `height`. With no `height` a row measures it with none, and is to find
+/// it as tall as it lays it out: the row grows to it and aligns it at that height.
 #[test]
 fn an_empty_table_clamps_its_height() {
     let limited = |height, min, max| {
@@ -491,15 +505,7 @@ fn an_empty_table_clamps_its_height() {
             ];
             for ((container, style), expected) in containers.into_iter().zip(expected) {
                 let mut tree: TaffyTree<()> = TaffyTree::new();
-                let mut style_of_table = Style {
-                    display: Display::Grid,
-                    item_is_table: true,
-                    proportional_column_sizing: true,
-                    table_rows: Some(TableRows { sized: true, ..Default::default() }),
-                    ..Default::default()
-                };
-                limits(&mut style_of_table);
-                let table = tree.new_leaf(style_of_table).unwrap();
+                let table = empty_table(&mut tree, limits);
                 let size = Size { width: length(10.0), height: length(8.0) };
                 let beside = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
                 let root = tree.new_with_children(Style { align_items, ..style }, &[beside, table]).unwrap();
@@ -508,5 +514,38 @@ fn an_empty_table_clamps_its_height() {
                 assert_eq!(height, expected, "{name}, {container}, {align_items:?}");
             }
         }
+    }
+
+    let (start, center, end) = (AlignItems::START, AlignItems::CENTER, AlignItems::END);
+    let padded = |s: &mut Style| {
+        s.min_size.height = length(60.0);
+        (s.padding, s.border) = (Rect::length(5.0), Rect::length(3.0));
+        s.box_sizing = BoxSizing::ContentBox;
+    };
+    // The row's height, `align-items`, the table's limits; the heights of the row and the table, and
+    // the table's top
+    let rows: [(Dimension, AlignItems, &dyn Fn(&mut Style), [f32; 3]); 11] = [
+        (auto(), AlignItems::STRETCH, &limited(auto(), length(150.0), auto()), [150.0, 150.0, 0.0]),
+        (auto(), center, &limited(auto(), length(150.0), auto()), [150.0, 150.0, 0.0]),
+        (auto(), center, &limited(auto(), length(60.0), length(30.0)), [60.0, 60.0, 0.0]),
+        (auto(), center, &limited(auto(), auto(), length(20.0)), [8.0, 0.0, 4.0]),
+        (auto(), center, &limited(auto(), percent(0.5), auto()), [8.0, 0.0, 4.0]),
+        (auto(), center, &padded, [76.0, 76.0, 0.0]),
+        (length(120.0), start, &limited(auto(), length(60.0), auto()), [120.0, 60.0, 0.0]),
+        (length(120.0), center, &limited(auto(), length(60.0), auto()), [120.0, 60.0, 30.0]),
+        (length(120.0), end, &limited(auto(), length(60.0), auto()), [120.0, 60.0, 60.0]),
+        (length(120.0), center, &limited(auto(), percent(0.5), auto()), [120.0, 60.0, 30.0]),
+        (length(120.0), center, &padded, [120.0, 76.0, 22.0]),
+    ];
+    for (i, (height, align_items, limits, expected)) in rows.into_iter().enumerate() {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let size = Size { width: length(10.0), height: length(8.0) };
+        let beside = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
+        let table = empty_table(&mut tree, limits);
+        let style = Style { align_items: Some(align_items), ..parent(Display::Flex, height) };
+        let root = tree.new_with_children(style, &[beside, table]).unwrap();
+        tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        let (row, table) = (tree.unrounded_layout(root), tree.unrounded_layout(table));
+        assert_eq!([row.size.height, table.size.height, table.location.y], expected, "row case {i}");
     }
 }
