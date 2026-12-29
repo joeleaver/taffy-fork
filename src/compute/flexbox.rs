@@ -6,7 +6,7 @@ use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Baselines, Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId};
 use crate::util::debug::debug_log;
-use crate::util::sys::Vec;
+use crate::util::sys::{f32_max, Vec};
 use crate::util::MaybeResolve;
 use crate::{BoxGenerationMode, Dimension, Direction};
 
@@ -71,8 +71,14 @@ struct FlexItem {
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
     max_size: Size<Option<f32>>,
+    /// RINCH (rinch #3944): whether the item's `flex-basis` is `content`: its preferred main size
+    /// is then no part of its flex base size
+    basis_is_content: bool,
     /// The aspect ratio of this item
     aspect_ratio: Option<f32>,
+    /// What `box-sizing: content-box` adds to a size style: the item's padding and border, or
+    /// nothing for `border-box`
+    box_sizing_adjustment: Size<f32>,
     /// RINCH (#1562): `CoreStyle::ratio_height_is_content_floor` of this item
     ratio_height_is_content_floor: bool,
     /// RINCH: `FlexboxItemStyle::resolves_own_width` of this item: an automatic-layout table,
@@ -151,6 +157,24 @@ struct FlexItem {
 }
 
 impl FlexItem {
+    /// RINCH (rinch #3944): the main size `cross` gives through the item's aspect ratio, if it has
+    /// one. The ratio is of the box `box-sizing` names (css-sizing-4 §5.1), so the padding and
+    /// border of a `content-box` item are taken off before it and added after it; `cross` and the
+    /// answer are border box sizes.
+    fn main_through_ratio(&self, dir: FlexDirection, cross: f32) -> Option<f32> {
+        let ratio = self.aspect_ratio?;
+        let cross = f32_max(cross - self.box_sizing_adjustment.cross(dir), 0.0);
+        Some(if dir.is_row() { cross * ratio } else { cross / ratio } + self.box_sizing_adjustment.main(dir))
+    }
+
+    /// RINCH (rinch #3944): the cross size `main` gives through the item's aspect ratio (see
+    /// [`Self::main_through_ratio`])
+    fn cross_through_ratio(&self, dir: FlexDirection, main: f32) -> Option<f32> {
+        let ratio = self.aspect_ratio?;
+        let main = f32_max(main - self.box_sizing_adjustment.main(dir), 0.0);
+        Some(if dir.is_row() { main / ratio } else { main * ratio } + self.box_sizing_adjustment.cross(dir))
+    }
+
     /// Returns true if the item is a <https://www.w3.org/TR/css-overflow-3/#scroll-container>
     fn is_scroll_container(&self) -> bool {
         self.overflow.x.is_scroll_container() | self.overflow.y.is_scroll_container()
@@ -312,14 +336,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     let LayoutInput { known_dimensions, run_mode, .. } = inputs;
 
     // Define some general constants we will need for the remainder of the algorithm.
-    let mut constants = compute_constants(
-        tree,
-        node,
-        known_dimensions,
-        inputs.known_dimensions_are_definite,
-        inputs.parent_size,
-        inputs.available_space,
-    );
+    let mut constants = compute_constants(tree, node, &inputs);
 
     // 9. Flex Layout Algorithm
 

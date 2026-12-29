@@ -6,8 +6,8 @@
 //! measures an item.
 use super::cmp_by_cross_flex_then_span_then_start;
 use super::distribute::{
-    crossed_flex_factor_sum, distribute_item_space_to_base_size, distribute_item_space_to_growth_limit,
-    flush_planned_base_size_increases, flush_planned_growth_limit_increases, IntrinsicContributionType,
+    distribute_item_space_to_base_size, distribute_item_space_to_growth_limit, flush_planned_base_size_increases,
+    flush_planned_growth_limit_increases, IntrinsicContributionType,
 };
 use super::measurer::IntrinsicSizeMeasurer;
 use crate::compute::grid::types::{GridItem, GridTrack};
@@ -78,7 +78,7 @@ pub(super) fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
     axis_tracks: &mut [GridTrack],
     other_axis_tracks: &[GridTrack],
     items: &mut [GridItem],
-    axis_available_grid_space: AvailableSpace,
+    sizing_constraint: Option<AvailableSpace>,
     inner_node_size: Size<Option<f32>>,
     get_track_size_estimate: impl Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
     in_proportion: bool,
@@ -111,14 +111,8 @@ pub(super) fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
 
     let mut batched_item_iterator = ItemBatcher::new(axis);
     while let Some((batch, is_flex)) = batched_item_iterator.next(items) {
-        let params = StepParams {
-            axis,
-            axis_inner_node_size,
-            axis_available_grid_space,
-            inner_node_size,
-            in_proportion,
-            is_flex,
-        };
+        let params =
+            StepParams { axis, axis_inner_node_size, sizing_constraint, inner_node_size, in_proportion, is_flex };
         // 2. Size tracks to fit non-spanning items: For each track with an intrinsic track sizing function and not a flexible sizing function,
         // consider the items in it with a span of 1:
         let batch_span = batch[0].placement(axis).span();
@@ -129,7 +123,8 @@ pub(super) fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
 
         increase_sizes_for_intrinsic_minimums(&mut item_sizer, axis_tracks, batch, &params);
         increase_sizes_for_content_based_minimums(&mut item_sizer, axis_tracks, batch, &params);
-        if axis_available_grid_space == AvailableSpace::MaxContent {
+        // RINCH (rinch #3944): not for items over flexible tracks, as in the intrinsic minimums
+        if !is_flex && sizing_constraint == Some(AvailableSpace::MaxContent) {
             increase_sizes_for_limited_max_content_minimums(&mut item_sizer, axis_tracks, batch, &params);
         }
         increase_sizes_for_max_content_minimums(&mut item_sizer, axis_tracks, batch, &params);
@@ -168,8 +163,8 @@ struct StepParams {
     axis: AbstractAxis,
     /// The container's inner size in that axis
     axis_inner_node_size: Option<f32>,
-    /// The available grid space in that axis
-    axis_available_grid_space: AvailableSpace,
+    /// The min- or max-content constraint the container is sized under in that axis, if any
+    sizing_constraint: Option<AvailableSpace>,
     /// The container's inner size
     inner_node_size: Size<Option<f32>>,
     /// Whether the space is distributed in proportion to the tracks' sizes (a table's columns)
@@ -189,7 +184,7 @@ fn size_track_to_fit_non_spanning_item<Tree, EstimateFunction>(
     Tree: LayoutPartialTree,
     EstimateFunction: Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
 {
-    let StepParams { axis, axis_inner_node_size, axis_available_grid_space, .. } = *params;
+    let StepParams { axis, axis_inner_node_size, sizing_constraint, .. } = *params;
     let track_index = item.placement_indexes(axis).start + 1;
     let track = &axis_tracks[track_index as usize];
 
@@ -211,7 +206,7 @@ fn size_track_to_fit_non_spanning_item<Tree, EstimateFunction>(
             f32_max(track.base_size, item_sizer.max_content_contribution(item, axis_tracks))
         }
         CompactLength::AUTO_TAG => {
-            let space = match axis_available_grid_space {
+            let space = match sizing_constraint {
                 // QUIRK: The spec says that:
                 //
                 //   If the grid container is being sized under a min- or max-content constraint, use the items’ limited
@@ -220,9 +215,7 @@ fn size_track_to_fit_non_spanning_item<Tree, EstimateFunction>(
                 // However, in practice browsers only seem to apply this rule if the item is not a scroll container
                 // (note that overflow:hidden counts as a scroll container), giving the automatic minimum size of scroll
                 // containers (zero) precedence over the min-content contributions.
-                AvailableSpace::MinContent | AvailableSpace::MaxContent
-                    if !item.overflow.get(axis).is_scroll_container() =>
-                {
+                Some(_) if !item.overflow.get(axis).is_scroll_container() => {
                     let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                     let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
                     let limit = track
@@ -328,7 +321,7 @@ fn increase_sizes_for_intrinsic_minimums<Tree, EstimateFunction>(
     Tree: LayoutPartialTree,
     EstimateFunction: Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
 {
-    let StepParams { axis, axis_inner_node_size, axis_available_grid_space, in_proportion, is_flex, .. } = *params;
+    let StepParams { axis, axis_inner_node_size, sizing_constraint, in_proportion, is_flex, .. } = *params;
     // 1. For intrinsic minimums:
     // First increase the base size of tracks with an intrinsic min track sizing function
     for item in batch.iter_mut().filter(|item| item.crosses_intrinsic_track(axis)) {
@@ -341,35 +334,20 @@ fn increase_sizes_for_intrinsic_minimums<Tree, EstimateFunction>(
         //
         // However, in practice browsers only seem to apply this rule if the item is not a scroll container (note that overflow:hidden counts as
         // a scroll container), giving the automatic minimum size of scroll containers (zero) precedence over the min-content contributions.
-        let space = match axis_available_grid_space {
-            AvailableSpace::MinContent | AvailableSpace::MaxContent
-                if !item.overflow.get(axis).is_scroll_container() =>
-            {
+        //
+        // RINCH (rinch #3944): nor for an item that spans a flexible track, whose automatic minimum
+        // is zero in the same way. Chrome 159: a `width: min-content` grid of `1fr 40px` columns is
+        // 40px wide around an item of 100px content over both, and one of `1fr 1fr` is 0. The
+        // flexible tracks get its max-content contribution where the fr size is found (§11.7.1),
+        // which also keeps a `0fr` track around a `min-height: 0` item at zero.
+        let space = match sizing_constraint {
+            Some(_) if !is_flex && !item.overflow.get(axis).is_scroll_container() => {
                 let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                 let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
                 let limit = item.spanned_track_limit(axis, axis_tracks, axis_inner_node_size, &|val, basis| {
                     item_sizer.calc(val, basis)
                 });
-                let limited_min_content = axis_min_content_size.maybe_min(limit).max(axis_minimum_size);
-
-                // For items crossing flexible tracks, browsers hand the content-derived contribution to
-                // the flexible tracks only in proportion to the crossed flex factor sum, clamped at one
-                // (CSS Grid 2, 12.5: "if the sum is less than one, distribute that proportion of
-                // space"). The proportion applies to the space left after covering the spanned
-                // inflexible tracks, and the item's minimum contribution acts as a floor on the result:
-                // a definite size still spreads over `0fr` tracks in full. This is what lets a `0fr`
-                // track holding a `min-height: 0` item collapse to zero, which the
-                // `grid-template-rows: 0fr` to `1fr` collapse animation pattern relies on.
-                if is_flex {
-                    let spanned_tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
-                    let inflexible_sizes: f32 =
-                        spanned_tracks.iter().filter(|track| !track.is_flexible()).map(|track| track.base_size).sum();
-                    let scale = f32_min(crossed_flex_factor_sum(spanned_tracks), 1.0);
-                    let excess = f32_max(limited_min_content - inflexible_sizes, 0.0);
-                    f32_max(axis_minimum_size, inflexible_sizes + excess * scale)
-                } else {
-                    limited_min_content
-                }
+                axis_min_content_size.maybe_min(limit).max(axis_minimum_size)
             }
             _ => item_sizer.minimum_contribution(item, axis_tracks),
         };
@@ -473,7 +451,7 @@ fn increase_sizes_for_limited_max_content_minimums<Tree, EstimateFunction>(
     Tree: LayoutPartialTree,
     EstimateFunction: Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
 {
-    let StepParams { axis, axis_inner_node_size, axis_available_grid_space, in_proportion, is_flex, .. } = *params;
+    let StepParams { axis, axis_inner_node_size, sizing_constraint, in_proportion, is_flex, .. } = *params;
     // 3. For max-content minimums:
 
     // If the grid container is being sized under a max-content constraint, continue to increase the base size of tracks with
@@ -483,7 +461,7 @@ fn increase_sizes_for_limited_max_content_minimums<Tree, EstimateFunction>(
     // Define fit_content_limited_growth_limit function. This is passed to the distribute_space_up_to_limits
     // helper function, and is used to compute the limit to distribute up to for each track.
     // Wrapping the method on GridTrack is necessary in order to resolve percentage fit-content arguments.
-    if axis_available_grid_space == AvailableSpace::MaxContent {
+    if sizing_constraint == Some(AvailableSpace::MaxContent) {
         /// Whether a track:
         ///   - has an Auto MIN track sizing function
         ///   - Does not have a MinContent MAX track sizing function
@@ -508,19 +486,7 @@ fn increase_sizes_for_limited_max_content_minimums<Tree, EstimateFunction>(
             let limit = item.spanned_track_limit(axis, axis_tracks, axis_inner_node_size, &|val, basis| {
                 item_sizer.calc(val, basis)
             });
-            let mut space = axis_max_content_size.maybe_min(limit);
-
-            // As for the intrinsic minimums above: scale the space beyond the spanned inflexible
-            // tracks by the crossed flex factor sum, clamped at one. Anchoring at the inflexible
-            // track sizes rather than the current base sizes keeps this pass from compounding with
-            // the scaling already applied to the min-content contribution.
-            if is_flex {
-                let spanned_tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
-                let inflexible_sizes: f32 =
-                    spanned_tracks.iter().filter(|track| !track.is_flexible()).map(|track| track.base_size).sum();
-                let scale = f32_min(crossed_flex_factor_sum(spanned_tracks), 1.0);
-                space = inflexible_sizes + f32_max(space - inflexible_sizes, 0.0) * scale;
-            }
+            let space = axis_max_content_size.maybe_min(limit);
             let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
             if space > 0.0 {
                 // If any of the tracks spanned by the item have a MaxContent min track sizing function then

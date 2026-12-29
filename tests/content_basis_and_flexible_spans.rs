@@ -1,0 +1,193 @@
+//! `flex-basis: content`, grid items over a flexible track, and `stretch` min and max sizes on a
+//! flex container (rinch #3944).
+//!
+//! Every number is Chrome 159's for the same boxes.
+#![cfg(all(feature = "block_layout", feature = "flexbox", feature = "grid"))]
+
+use taffy::prelude::*;
+use taffy::{BoxSizing, Overflow, Point};
+
+fn px(width: f32, height: f32) -> Size<Dimension> {
+    Size { width: length(width), height: length(height) }
+}
+
+/// Lay `item` out around a `content` box in `container`, in an 800x600 viewport. Answers the
+/// container's and the item's sizes.
+fn sizes(container: Style, item: Style, content: Size<Dimension>) -> [(f32, f32); 2] {
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let content = tree.new_leaf(Style { size: content, flex_shrink: 0.0, ..Default::default() }).unwrap();
+    let item = tree.new_with_children(item, &[content]).unwrap();
+    let container = tree.new_with_children(container, &[item]).unwrap();
+    let block = Style { display: Display::Block, size: px(800.0, 600.0), ..Default::default() };
+    let root = tree.new_with_children(block, &[container]).unwrap();
+    tree.compute_layout(root, Size { width: length(800.0), height: length(600.0) }).unwrap();
+    [container, item].map(|node| {
+        let size = tree.layout(node).unwrap().size;
+        (size.width, size.height)
+    })
+}
+
+/// A `flex: 0 0 content` item around 70x30 is sized by its content, whatever its main size: in a
+/// row and in a column, whose height it also makes.
+#[test]
+fn a_content_basis_is_not_the_main_size() {
+    let case = |flex_direction, item: Style| {
+        let column = flex_direction == FlexDirection::Column;
+        let container = Style {
+            display: Display::Flex,
+            flex_direction,
+            align_items: Some(AlignItems::FLEX_START),
+            size: Size { width: length(if column { 300.0 } else { 400.0 }), height: auto() },
+            ..Default::default()
+        };
+        let item = Style {
+            display: Display::Block,
+            box_sizing: BoxSizing::ContentBox,
+            flex_basis: Dimension::content(),
+            flex_shrink: 0.0,
+            ..item
+        };
+        sizes(container, item, px(70.0, 30.0))
+    };
+    let padding = Rect { left: length(7.0), right: length(7.0), top: length(5.0), bottom: length(5.0) };
+    let ratio = Some(2.0);
+
+    let column = |item| case(FlexDirection::Column, item);
+    let tall = Size { width: auto(), height: length(100.0) };
+    assert_eq!(column(Style { size: tall, ..Default::default() }), [(300.0, 30.0), (70.0, 30.0)]);
+    assert_eq!(column(Style { size: tall, padding, ..Default::default() }), [(300.0, 40.0), (84.0, 40.0)]);
+    let max = Size { width: auto(), height: length(20.0) };
+    assert_eq!(column(Style { size: tall, max_size: max, ..Default::default() }), [(300.0, 20.0), (70.0, 20.0)]);
+    let min = Size { width: auto(), height: length(60.0) };
+    assert_eq!(column(Style { size: tall, min_size: min, ..Default::default() }), [(300.0, 60.0), (70.0, 60.0)]);
+    let both = px(80.0, 100.0);
+    assert_eq!(column(Style { size: both, aspect_ratio: ratio, ..Default::default() }), [(300.0, 40.0), (80.0, 40.0)]);
+    // The width is the content's, not the declared height through the ratio.
+    assert_eq!(column(Style { size: tall, aspect_ratio: ratio, ..Default::default() }), [(300.0, 35.0), (70.0, 35.0)]);
+
+    let row = |item| case(FlexDirection::Row, item);
+    let wide = Size { width: length(200.0), height: auto() };
+    assert_eq!(row(Style { size: wide, ..Default::default() }), [(400.0, 30.0), (70.0, 30.0)]);
+    let both = px(200.0, 80.0);
+    assert_eq!(row(Style { size: both, aspect_ratio: ratio, ..Default::default() }), [(400.0, 80.0), (160.0, 80.0)]);
+    // The ratio is of the content box here: 80 * 2 + 14.
+    assert_eq!(
+        row(Style { size: both, aspect_ratio: ratio, padding, ..Default::default() }),
+        [(400.0, 90.0), (174.0, 90.0)]
+    );
+}
+
+/// The ratio of a `content-box` item is of its content box for an `auto` basis too, and of its
+/// border box for `border-box`.
+#[test]
+fn a_basis_through_the_ratio_is_of_the_box_sizing_box() {
+    let case = |box_sizing| {
+        let container = Style {
+            display: Display::Flex,
+            align_items: Some(AlignItems::FLEX_START),
+            size: Size { width: length(400.0), height: auto() },
+            ..Default::default()
+        };
+        let item = Style {
+            display: Display::Block,
+            box_sizing,
+            flex_shrink: 0.0,
+            size: Size { width: auto(), height: length(80.0) },
+            aspect_ratio: Some(2.0),
+            padding: Rect { left: length(7.0), right: length(7.0), top: length(5.0), bottom: length(5.0) },
+            ..Default::default()
+        };
+        sizes(container, item, px(70.0, 30.0))[1]
+    };
+    assert_eq!(case(BoxSizing::ContentBox), (174.0, 90.0));
+    assert_eq!(case(BoxSizing::BorderBox), (160.0, 80.0));
+}
+
+/// An item of 100px content over a `1fr` and a `40px` track does not hold the `1fr` one at its
+/// content: its automatic minimum size is 0. The grid's max size, or a min-content width, shows it.
+#[test]
+fn an_item_over_a_flexible_track_has_no_automatic_minimum() {
+    let rows = |size: Dimension, max: Dimension| {
+        let grid = Style {
+            display: Display::Grid,
+            max_size: Size { width: auto(), height: max },
+            grid_template_rows: vec![fr(1.0), length(40.0)],
+            ..Default::default()
+        };
+        let item = Style {
+            display: Display::Block,
+            size: Size { width: auto(), height: size },
+            grid_row: Line { start: line(1), end: line(3) },
+            ..Default::default()
+        };
+        sizes(grid, item, px(30.0, 100.0)).map(|size| size.1)
+    };
+    assert_eq!(rows(auto(), auto()), [100.0, 100.0]);
+    assert_eq!(rows(auto(), length(80.0)), [80.0, 80.0]);
+    // A keyword size is no automatic one: its minimum contribution is the content's.
+    assert_eq!(rows(Dimension::max_content(), length(80.0)), [80.0, 100.0]);
+    assert_eq!(rows(Dimension::min_content(), length(80.0)), [80.0, 100.0]);
+
+    let columns = |width: Dimension, tracks: Vec<GridTemplateComponent<String>>, item: Style| {
+        let grid = Style {
+            display: Display::Grid,
+            size: Size { width, height: auto() },
+            grid_template_columns: tracks,
+            ..Default::default()
+        };
+        let item = Style { display: Display::Block, grid_column: Line { start: line(1), end: line(3) }, ..item };
+        sizes(grid, item, px(100.0, 30.0))[0].0
+    };
+    let (min, max) = (Dimension::min_content, Dimension::max_content);
+    let min_width =
+        |width: f32| Style { min_size: Size { width: length(width), height: auto() }, ..Default::default() };
+    assert_eq!(columns(min(), vec![fr(1.0), length(40.0)], Style::default()), 40.0);
+    assert_eq!(columns(min(), vec![fr(1.0), fr(1.0)], Style::default()), 0.0);
+    assert_eq!(columns(min(), vec![fr(1.0), length(40.0)], min_width(50.0)), 50.0);
+    assert_eq!(columns(min(), vec![auto(), length(40.0)], Style::default()), 100.0);
+    assert_eq!(columns(max(), vec![fr(1.0), length(40.0)], Style::default()), 100.0);
+    assert_eq!(columns(max(), vec![fr(1.0), minmax(length(40.0), fr(1.0))], Style::default()), 100.0);
+    let hidden = Point { x: Overflow::Hidden, y: Overflow::Hidden };
+    assert_eq!(columns(max(), vec![fr(1.0), length(40.0)], Style { overflow: hidden, ..Default::default() }), 100.0);
+}
+
+/// `min-height: stretch` and `max-height: stretch` on a flex container that is a block child, and
+/// `min-width: stretch`; nothing where the parent's height is not definite, a column flex
+/// container's from its `min-height` included.
+#[test]
+fn a_flex_container_fills_its_containing_block() {
+    let case = |parent: Style, flex: Style| {
+        sizes(parent, Style { display: Display::Flex, box_sizing: BoxSizing::ContentBox, ..flex }, px(40.0, 20.0))[1]
+    };
+    let block = |height: Dimension| Style {
+        display: Display::Block,
+        size: Size { width: auto(), height },
+        ..Default::default()
+    };
+    let min = Size { width: auto(), height: Dimension::stretch() };
+    let stretch = || Style { min_size: min, ..Default::default() };
+    assert_eq!(case(block(length(300.0)), stretch()), (800.0, 300.0));
+    assert_eq!(case(block(auto()), stretch()), (800.0, 20.0));
+    let column = Style { flex_direction: FlexDirection::Column, ..stretch() };
+    assert_eq!(case(block(length(300.0)), column), (800.0, 300.0));
+    let padded = Style { padding: Rect::length(5.0), ..stretch() };
+    assert_eq!(case(block(length(300.0)), padded), (800.0, 300.0));
+    let size = Size { width: auto(), height: length(500.0) };
+    let max = Style { size, max_size: min, ..Default::default() };
+    assert_eq!(case(block(length(300.0)), max), (800.0, 300.0));
+    let margin = Rect { left: length(10.0), right: length(10.0), top: zero(), bottom: zero() };
+    let min_size = Size { width: Dimension::stretch(), height: auto() };
+    let size = Size { width: length(50.0), height: auto() };
+    let wide = Style { size, min_size, margin, ..Default::default() };
+    assert_eq!(case(block(auto()), wide), (780.0, 20.0));
+
+    let column = |size: Dimension, min: Dimension| Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+        size: Size { width: auto(), height: size },
+        min_size: Size { width: auto(), height: min },
+        ..Default::default()
+    };
+    assert_eq!(case(column(length(300.0), auto()), stretch()), (800.0, 300.0));
+    assert_eq!(case(column(auto(), length(300.0)), stretch()), (800.0, 20.0));
+}

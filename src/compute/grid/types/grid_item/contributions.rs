@@ -477,6 +477,15 @@ impl GridItem {
         {
             return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
         }
+        // RINCH (rinch #3944): a `min-content` or `max-content` size is neither `auto` nor of the
+        // containing block, so the item's minimum contribution is its min-content contribution
+        // (css-grid-1 §11.5), whatever tracks it spans. Chrome 159: in a grid at its
+        // `max-height: 80px`, an item of 100px content over a `1fr` and a `40px` row makes the first
+        // 60 tall with `height: max-content` and 40 with `height: auto`.
+        let size = self.size.get(axis);
+        if size.into_raw().is_min_content() || size.into_raw().is_max_content() {
+            return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
+        }
         if let Some(contribution) = self.minimum_contribution_without_content(tree, axis, axis_tracks, grid_area_size) {
             return contribution;
         }
@@ -563,14 +572,14 @@ impl GridItem {
         // TODO: support overflow property
 
         // it spans at least one track in that axis whose min track sizing function is auto
-        let spans_auto_min_track = axis_tracks
+        let spans_auto_min_track = item_axis_tracks
             .iter()
             // TODO: should this be 'behaves as auto' rather than just literal auto?
             .any(|track| track.min_track_sizing_function.is_auto());
 
         // if it spans more than one track in that axis, none of those tracks are flexible
         let only_span_one_track = item_axis_tracks.len() == 1;
-        let spans_a_flexible_track = axis_tracks.iter().any(|track| track.max_track_sizing_function.is_fr());
+        let spans_a_flexible_track = item_axis_tracks.iter().any(|track| track.max_track_sizing_function.is_fr());
 
         let use_content_based_minimum = spans_auto_min_track && (only_span_one_track || !spans_a_flexible_track);
 

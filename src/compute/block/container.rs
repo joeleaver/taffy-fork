@@ -283,8 +283,13 @@ pub(super) fn inner_setup(
     // content height is known.
     let ratio_height_is_content_floor = style.ratio_height_is_content_floor();
     let known_dimensions = {
+        // RINCH (rinch #3944): the ratio is of the `box-sizing` box, and a known size is the
+        // border box's
         let derived = known_dimensions
+            .maybe_sub(box_sizing_adjustment)
+            .maybe_max(Size::ZERO)
             .maybe_apply_aspect_ratio_except_floor(aspect_ratio, ratio_height_is_content_floor)
+            .maybe_add(box_sizing_adjustment)
             .maybe_clamp(min_size, max_size);
         Size { width: known_dimensions.width.or(derived.width), height: known_dimensions.height.or(derived.height) }
     };

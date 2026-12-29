@@ -481,9 +481,10 @@ fn flex_basis(
     // is calculated by transferring that cross size through the aspect ratio (case B
     // above), and is therefore definite.
     if inputs.cross_size_is_definite {
-        if let (Some(ratio), Some(cross)) = (child.aspect_ratio, inputs.known_dimensions.cross(dir)) {
+        let transferred = inputs.known_dimensions.cross(dir).and_then(|cross| child.main_through_ratio(dir, cross));
+        if let Some(main) = transferred {
             child.flex_basis_is_definite = true;
-            return FlexBasis::Resolved(if dir.is_row() { cross * ratio } else { cross / ratio });
+            return FlexBasis::Resolved(main);
         }
     }
 
@@ -562,12 +563,9 @@ fn automatic_minimum_main_size(
     // stretched `aspect-ratio: 2` item 300 tall has a min-content width of 600, so it
     // does not shrink below it (Chrome). A leaf measured in `ContentSize` mode does not
     // apply the ratio itself.
-    let min_content_main_size = match (child.aspect_ratio, inputs.known_dimensions.cross(dir)) {
-        (Some(ratio), Some(cross)) if inputs.cross_size_is_definite => {
-            min_content_main_size.max(if dir.is_row() { cross * ratio } else { cross / ratio })
-        }
-        _ => min_content_main_size,
-    };
+    let definite_cross = inputs.known_dimensions.cross(dir).filter(|_| inputs.cross_size_is_definite);
+    let min_content_main_size =
+        min_content_main_size.maybe_max(definite_cross.and_then(|cross| child.main_through_ratio(dir, cross)));
 
     // 4.5. Automatic Minimum Size of Flex Items
     // https://www.w3.org/TR/css-flexbox-1/#min-size-auto

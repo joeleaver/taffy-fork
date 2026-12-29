@@ -44,12 +44,6 @@ pub(super) fn flush_planned_growth_limit_increases(tracks: &mut [GridTrack], set
     }
 }
 
-/// The sum of the flex factors of the flexible tracks in an item's spanned track range
-#[inline(always)]
-pub(super) fn crossed_flex_factor_sum(tracks: &[GridTrack]) -> f32 {
-    tracks.iter().filter(|track| track.is_flexible()).map(|track| track.flex_factor()).sum()
-}
-
 /// 11.5.1. Distributing Extra Space Across Spanned Tracks
 /// https://www.w3.org/TR/css-grid-1/#extra-space
 #[inline(always)]

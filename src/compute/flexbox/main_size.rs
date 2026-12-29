@@ -115,6 +115,17 @@ pub(super) fn determine_container_main_size(
                             .items
                             .iter()
                             .map(|child| {
+                                // RINCH (rinch #3944): a basis of `content` is not the item's
+                                // contribution, which its `width` is part of (css-flexbox-1 §9.9.3)
+                                if child.basis_is_content && constants.is_row {
+                                    return item_intrinsic_main_contribution(
+                                        tree,
+                                        child,
+                                        available_space,
+                                        constants,
+                                        true,
+                                    );
+                                }
                                 let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
                                 (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
                                     + child.margin.main_axis_sum(constants.dir))
@@ -287,6 +298,13 @@ fn intrinsic_main_contribution_inputs(
     if is_column_table(dir, item) {
         return Contribution::Known(item.hypothetical_outer_size.main(dir));
     }
+    // RINCH (rinch #3944): a column's content height is the sum of its items' hypothetical main
+    // sizes (css-flexbox-1 §9.3 and §9.8), so an item of `flex-basis: content` counts its
+    // content's height there and not its `height`: Chrome 159 makes the `auto` column around a
+    // `flex: none; flex-basis: content; height: 100px` item of 30px content 30 tall.
+    if item.basis_is_content && !constants.is_row {
+        return Contribution::Known(item.hypothetical_outer_size.main(dir));
+    }
     // RINCH: a compressible replaced item's min-content contribution in a row is computed with its
     // percentages resolved against zero (css-sizing-3 §5.2.2): its length `min-width`, or nothing,
     // floored by its padding and border. Its length `width` or flex basis gives way (rinch #2431,
@@ -396,13 +414,7 @@ fn measured_intrinsic_main_contribution(
 
     // A known cross size is transferred through the item's aspect-ratio
     // and floors the measured content size
-    let transferred_main_size = item.aspect_ratio.zip(child_known_dimensions.cross(dir)).map(|(ratio, cross)| {
-        if constants.is_row {
-            cross * ratio
-        } else {
-            cross / ratio
-        }
-    });
+    let transferred_main_size = child_known_dimensions.cross(dir).and_then(|cross| item.main_through_ratio(dir, cross));
 
     let content_main_size =
         measured_main_size.maybe_max(transferred_main_size) + item.margin.main_axis_sum(constants.dir);

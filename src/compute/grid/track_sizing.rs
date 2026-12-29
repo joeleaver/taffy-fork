@@ -16,6 +16,7 @@ mod measurer;
 
 use expand::{distribute_table_excess, expand_flexible_tracks, maximise_tracks, stretch_auto_tracks};
 use intrinsic::resolve_intrinsic_track_sizes;
+use measurer::IntrinsicSizeMeasurer;
 
 /// To make track sizing efficient we want to order tracks
 /// Here a placement is either a Line<i16> representing a row-start/row-end or a column-start/column-end
@@ -167,6 +168,17 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
         return;
     }
 
+    // RINCH (rinch #3944): whether the container is sized under a min- or max-content constraint is
+    // a question about its width alone. A height that comes from the content is no such constraint:
+    // the rows are then sized once, with indefinite free space (css-grid-1 §11.1), so their items
+    // count with their minimum contributions, not their limited min- and max-content ones. Chrome
+    // 159 gives an item spanning a `1fr` and a `40px` row an automatic minimum of 0, so that the
+    // `1fr` row can be made as short as a `max-height` says.
+    let sizing_constraint = match axis {
+        AbstractAxis::Inline => Some(available_grid_space.width).filter(|space| !space.is_definite()),
+        AbstractAxis::Block => None,
+    };
+
     // 11.5 Resolve Intrinsic Track Sizes
     resolve_intrinsic_track_sizes(
         tree,
@@ -174,7 +186,7 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
         axis_tracks,
         other_axis_tracks,
         items,
-        available_grid_space.get(axis),
+        sizing_constraint,
         inner_node_size,
         get_track_size_estimate,
         proportional_column_sizing,
@@ -189,7 +201,9 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
         available_grid_space,
         inner_node_size,
         axis_tracks,
+        other_axis_tracks,
         items,
+        get_track_size_estimate,
         proportional_column_sizing,
     );
 }
@@ -268,7 +282,9 @@ fn finish_track_sizing<Tree: LayoutPartialTree>(
     available_grid_space: Size<AvailableSpace>,
     inner_node_size: Size<Option<f32>>,
     axis_tracks: &mut [GridTrack],
+    other_axis_tracks: &[GridTrack],
     items: &mut [GridItem],
+    get_track_size_estimate: fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
     proportional_column_sizing: bool,
 ) {
     // 11.6. Maximise Tracks
@@ -291,8 +307,7 @@ fn finish_track_sizing<Tree: LayoutPartialTree>(
     // 11.7. Expand Flexible Tracks
     // This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
     expand_flexible_tracks(
-        tree,
-        axis,
+        &mut IntrinsicSizeMeasurer { tree, other_axis_tracks, axis, inner_node_size, get_track_size_estimate },
         axis_tracks,
         items,
         axis_min_size,

@@ -266,10 +266,8 @@ fn measured_hypothetical_cross(
     // its used main size), outright or, for a height, as a floor under the content's
     // height. A leaf measured in `ContentSize` mode does not apply the ratio itself, so
     // `flex: 1; aspect-ratio: 4` grown from a 0 basis was 0 tall.
-    let measured = match child.aspect_ratio {
-        Some(ratio) => {
-            let main = child.target_size.main(constants.dir);
-            let ratio_cross = if constants.is_row { main / ratio } else { main * ratio };
+    let measured = match child.cross_through_ratio(constants.dir, child.target_size.main(constants.dir)) {
+        Some(ratio_cross) => {
             if constants.is_row && child.ratio_height_is_content_floor {
                 measured.max(ratio_cross)
             } else {
