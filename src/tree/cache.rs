@@ -137,6 +137,10 @@ impl PackedU64 {
     }
 }
 
+/// RINCH (rinch #3857): the bit of a measure entry's [`CacheKey::flags`] that says the node read its
+/// parent's height ([`crate::compute::reads_parent_height`]); never set in a key looked up
+const READS_PARENT_HEIGHT: u8 = 1 << 6;
+
 /// Space-optimised cache key that packs bits into as small a size as possible
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -148,8 +152,9 @@ struct CacheKey {
     /// The input's flags, one bit each ([`CacheKey::flags`]): whether each known dimension is
     /// definite (normalized such that an axis without a known dimension is always `true`),
     /// RINCH: [`LayoutInput::known_height_is_outer`] (`false` when the height is not known), and
-    /// RINCH (rinch #3824): [`LayoutInput::block_stretch_ignores_margins`]. One byte, so that the
-    /// key stays 20 bytes.
+    /// RINCH (rinch #3824): [`LayoutInput::block_stretch_ignores_margins`], and RINCH (rinch #3857):
+    /// [`LayoutInput::parent_applies_height_styles`]. A measure entry's also say whether its size came
+    /// from the parent's height ([`READS_PARENT_HEIGHT`]). One byte, so that the key stays 20 bytes.
     flags: u8,
 }
 
@@ -167,6 +172,7 @@ impl CacheKey {
             | (outer as u8) << 2
             | (stretch.start as u8) << 3
             | (stretch.end as u8) << 4
+            | (input.parent_applies_height_styles as u8) << 5
     }
 
     #[inline(always)]
@@ -180,6 +186,18 @@ impl CacheKey {
     /// And the y-axis value masked out
     fn x_axis_parent_size(&self) -> u64 {
         self.parent_size.get() & (X_AXIS_VALUE_MASK & NON_SIGN_BITS_MASK)
+    }
+
+    /// Whether an entry with this key was measured in a parent of the size `other` gives: of its width
+    /// alone, but for a node that resolved its own height from the parent's
+    /// ([`READS_PARENT_HEIGHT`]), of its height too.
+    #[inline(always)]
+    fn parent_size_matches(&self, other: &CacheKey) -> bool {
+        if self.flags & READS_PARENT_HEIGHT != 0 {
+            self.parent_size() == other.parent_size()
+        } else {
+            self.x_axis_parent_size() == other.x_axis_parent_size()
+        }
     }
 
     /// Return the bits that encode the requested axis
@@ -318,8 +336,8 @@ impl Cache {
             RunMode::ComputeSize => {
                 for (index, entry) in self.measure_entries.iter().enumerate() {
                     if entry.key.kd_available_space == key.kd_available_space
-                        && entry.key.flags == key.flags
-                        && (entry.key.x_axis_parent_size() == key.x_axis_parent_size())
+                        && entry.key.flags & !READS_PARENT_HEIGHT == key.flags
+                        && entry.key.parent_size_matches(&key)
                         && entry.key.size_is_valid_for(&key)
                     {
                         self.recently_used_entries |= 1 << index;
@@ -334,8 +352,15 @@ impl Cache {
     }
 
     /// Store a computed size in the cache
-    pub fn store(&mut self, input: &LayoutInput, layout_output: LayoutOutput) {
-        let key = CacheKey::from(input);
+    ///
+    /// RINCH (rinch #3857): `reads_parent_height` says whether the node resolved a size of its own
+    /// from its parent's height ([`crate::compute::reads_parent_height`], from its style). A measure
+    /// is otherwise looked up by the parent's width alone: the parent resolves most children's
+    /// heights itself and hands them over as known ones, which are in the key, and a measure is
+    /// asked with and without the parent's height in one layout. A node that resolves its own, such
+    /// as a table's `max-height: 50%`, would keep the size it had under the parent's old height.
+    pub fn store(&mut self, input: &LayoutInput, layout_output: LayoutOutput, reads_parent_height: bool) {
+        let mut key = CacheKey::from(input);
         match input.run_mode {
             RunMode::PerformLayout => {
                 self.is_empty = false;
@@ -353,6 +378,9 @@ impl Cache {
                     return;
                 }
                 self.is_empty = false;
+                if reads_parent_height {
+                    key.flags |= READS_PARENT_HEIGHT;
+                }
                 if let Some(index) = self.measure_entries.iter().position(|entry| entry.key == key) {
                     self.measure_entries[index].content = layout_output.size;
                     self.recently_used_entries |= 1 << index;
@@ -465,6 +493,7 @@ mod tests {
             available_space: Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent },
             vertical_margins_are_collapsible: Line::FALSE,
             known_height_is_outer: false,
+            parent_applies_height_styles: false,
             block_stretch_ignores_margins: Line::FALSE,
         }
     }
@@ -477,12 +506,12 @@ mod tests {
     fn recently_used_measure_entries_get_a_second_chance() {
         let mut cache = Cache::new();
         for width in 0..CACHE_SIZE {
-            cache.store(&input(width as f32), output(width as f32));
+            cache.store(&input(width as f32), output(width as f32), false);
         }
-        cache.store(&input(CACHE_SIZE as f32), output(CACHE_SIZE as f32));
+        cache.store(&input(CACHE_SIZE as f32), output(CACHE_SIZE as f32), false);
 
         assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
-        cache.store(&input((CACHE_SIZE + 1) as f32), output((CACHE_SIZE + 1) as f32));
+        cache.store(&input((CACHE_SIZE + 1) as f32), output((CACHE_SIZE + 1) as f32), false);
 
         assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
         assert_eq!(cache.get(&input(2.0)), None);
@@ -494,7 +523,7 @@ mod tests {
     fn ten_sizes_asked_in_a_cycle_all_stay_cached() {
         let mut cache = Cache::new();
         for width in 0..10 {
-            cache.store(&input(width as f32), output(width as f32));
+            cache.store(&input(width as f32), output(width as f32), false);
         }
         for _ in 0..3 {
             for width in 0..10 {
@@ -506,9 +535,9 @@ mod tests {
     #[test]
     fn storing_an_existing_measurement_updates_it_in_place() {
         let mut cache = Cache::new();
-        cache.store(&input(1.0), output(1.0));
-        cache.store(&input(2.0), output(2.0));
-        cache.store(&input(1.0), output(3.0));
+        cache.store(&input(1.0), output(1.0), false);
+        cache.store(&input(2.0), output(2.0), false);
+        cache.store(&input(1.0), output(3.0), false);
 
         assert_eq!(cache.measure_entries.len(), 2);
         assert_eq!(cache.get(&input(1.0)), Some(output(3.0)));
@@ -520,20 +549,20 @@ mod tests {
 
         let mut collapse_through = output(1.0);
         collapse_through.margins_can_collapse_through = true;
-        cache.store(&input(1.0), collapse_through);
+        cache.store(&input(1.0), collapse_through, false);
         assert_eq!(cache.get(&input(1.0)), None);
 
         let mut carried_margin = output(2.0);
         carried_margin.top_margin = CollapsibleMarginSet::from_margin(10.0);
-        cache.store(&input(2.0), carried_margin);
+        cache.store(&input(2.0), carried_margin, false);
         assert_eq!(cache.get(&input(2.0)), None);
     }
 
     #[test]
     fn retrieving_a_measurement_only_marks_its_slot_as_used() {
         let mut cache = Cache::new();
-        cache.store(&input(1.0), output(1.0));
-        cache.store(&input(2.0), output(2.0));
+        cache.store(&input(1.0), output(1.0), false);
+        cache.store(&input(2.0), output(2.0), false);
         cache.recently_used_entries = 0;
         let entries = cache.measure_entries.clone();
 
@@ -562,7 +591,7 @@ mod tests {
     fn clearing_keeps_the_measure_entries_allocation() {
         let mut cache = Cache::new();
         for width in 0..3 {
-            cache.store(&input(width as f32), output(width as f32));
+            cache.store(&input(width as f32), output(width as f32), false);
         }
         let capacity = cache.measure_entries.capacity();
         assert!(capacity >= 3);
@@ -658,7 +687,7 @@ mod tests {
                 let full = cache.measure_entries.len() == CACHE_SIZE;
                 let had = cache.get(&input(width)).is_some();
                 reference.get(&input(width));
-                cache.store(&input(width), output(width + step as f32));
+                cache.store(&input(width), output(width + step as f32), false);
                 reference.store(&input(width), output(width + step as f32));
                 evictions += usize::from(full && !had);
             }
@@ -670,5 +699,19 @@ mod tests {
         }
         // The run exercised both answers and the eviction path, not only an empty cache.
         assert!(hits > 1000 && evictions > 100, "hits {hits}, evictions {evictions}");
+    }
+
+    /// RINCH (rinch #3857): a measure of a node that reads its parent's height holds under that
+    /// height only, any other one's under any height
+    #[test]
+    fn a_measure_that_read_the_parents_height_is_keyed_on_it() {
+        let under =
+            |height| LayoutInput { parent_size: Size { width: Some(200.0), height: Some(height) }, ..input(1.0) };
+        for reads in [false, true] {
+            let mut cache = Cache::new();
+            cache.store(&under(300.0), output(7.0), reads);
+            assert_eq!(cache.get(&under(300.0)), Some(output(7.0)));
+            assert_eq!(cache.get(&under(180.0)).is_some(), !reads);
+        }
     }
 }

@@ -98,9 +98,9 @@ pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCal
 #[cfg(feature = "block_layout")]
 use self::common::sizing_keyword::resolve_min_max_keyword;
 use crate::geometry::{Line, Point, Size};
-use crate::style::{AvailableSpace, CoreStyle, Overflow};
+use crate::style::{AvailableSpace, CoreStyle, Dimension, Overflow};
 use crate::tree::{
-    Layout, LayoutInput, LayoutOutput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, RoundTree, SizingMode,
+    Layout, LayoutInput, LayoutOutput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, RoundTree, RunMode, SizingMode,
 };
 use crate::util::debug::{debug_log, debug_log_node, debug_pop_node, debug_push_node};
 use crate::util::sys::round;
@@ -267,6 +267,22 @@ pub fn compute_root_layout(tree: &mut impl LayoutPartialTree, root: NodeId, avai
             margin,
         },
     );
+}
+
+/// RINCH (rinch #3857): whether a node of this `style`, asked its size with `input`, resolves a size
+/// of its own from its parent's height: it has a percentage or `stretch` min or max height, or
+/// `height` where it applies its own sizes. [`crate::Cache::store`] is told, as such a node's measure
+/// holds under a parent of the same height only.
+pub fn reads_parent_height(style: &impl CoreStyle, input: &LayoutInput) -> bool {
+    if input.run_mode != RunMode::ComputeSize || input.parent_applies_height_styles {
+        return false;
+    }
+    let of_parent = |size: Dimension| size.into_raw().uses_percentage() || size.is_stretch();
+    of_parent(style.min_size().height)
+        || of_parent(style.max_size().height)
+        || (input.sizing_mode == SizingMode::InherentSize
+            && input.known_dimensions.height.is_none()
+            && of_parent(style.size().height))
 }
 
 /// Attempts to find a cached layout for the specified node and layout inputs.

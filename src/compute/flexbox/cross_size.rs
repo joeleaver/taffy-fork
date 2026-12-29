@@ -10,6 +10,7 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
+use super::base_size::is_column_table;
 use super::sum_axis_gaps;
 use super::{horizontal_cross_less_margins, item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
@@ -246,7 +247,8 @@ fn hypothetical_cross_layout_input(
             height: if constants.is_row { inputs.available_cross } else { inputs.known_main },
         },
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: false,
+        known_height_is_outer: is_column_table(constants.dir, child),
+        parent_applies_height_styles: is_column_table(constants.dir, child),
         block_stretch_ignores_margins: Line::FALSE,
     }
 }
@@ -388,7 +390,8 @@ fn baseline_layout_input(
             },
         },
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: false,
+        known_height_is_outer: is_column_table(constants.dir, child),
+        parent_applies_height_styles: is_column_table(constants.dir, child),
         block_stretch_ignores_margins: Line::FALSE,
     }
 }

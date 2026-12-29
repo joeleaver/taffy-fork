@@ -42,7 +42,7 @@ fn captioned(tree: &mut TaffyTree<()>, extra: impl FnOnce(&mut Style)) -> (NodeI
     let mut style = Style {
         display: Display::Grid,
         grid_template_columns: vec![GridTemplateComponent::Single(auto())],
-        table_rows: Some(TableRows { rows: vec![CAPTION, BODY, BODY], sized: true }),
+        table_rows: Some(TableRows { rows: vec![CAPTION, BODY, BODY], sized: true, ..Default::default() }),
         ..Default::default()
     };
     extra(&mut style);
@@ -123,7 +123,7 @@ fn baseline_rows(tree: &mut TaffyTree<Leaf>, rows: usize, cells: &[NodeId]) -> V
             Style {
                 display: Display::Grid,
                 grid_auto_flow: GridAutoFlow::Column,
-                table_rows: Some(TableRows { rows: vec![BODY; rows], sized: true }),
+                table_rows: Some(TableRows { rows: vec![BODY; rows], sized: true, ..Default::default() }),
                 ..Default::default()
             },
             cells,
@@ -178,14 +178,14 @@ fn a_relayout_of_an_unchanged_baseline_table_measures_nothing() {
             Style {
                 display: Display::Grid,
                 grid_auto_flow: GridAutoFlow::Column,
-                table_rows: Some(TableRows { rows: vec![BODY], sized: true }),
+                table_rows: Some(TableRows { rows: vec![BODY], sized: true, ..Default::default() }),
                 ..Default::default()
             },
             &[a, b],
         )
         .unwrap();
     let mut calls = 0;
-    let mut layout = |tree: &mut TaffyTree<Leaf>, width: f32, calls: &mut u32| {
+    let layout = |tree: &mut TaffyTree<Leaf>, width: f32, calls: &mut u32| {
         tree.compute_layout_with_measure(
             t,
             Size { width: AvailableSpace::Definite(width), height: AvailableSpace::MaxContent },

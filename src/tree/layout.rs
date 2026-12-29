@@ -150,6 +150,11 @@ pub struct LayoutInput {
     /// wrapper's, captions included, while its own sizes are its table box's (CSS 2.2 §17.4).
     /// Ignored when the height is not known. You probably want `false`.
     pub known_height_is_outer: bool,
+    /// RINCH (rinch #3869): the parent applies the box's own `height`, min and max height itself, to
+    /// the box as a whole, so the box is not to apply them again. Only a table reads it, which
+    /// otherwise applies them to its table box, its captions outside: a column flex container sets it,
+    /// where they are its wrapper's main size, its captions included. You probably want `false`.
+    pub parent_applies_height_styles: bool,
     /// RINCH (rinch #3824): which of the node's top and bottom margins a `stretch` min or max
     /// height leaves out of the room it fills (its containing block's height less its margins).
     /// A block container sets it for an in-flow child at an edge where the container has no
@@ -172,6 +177,7 @@ impl LayoutInput {
         axis: RequestedAxis::Both,
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: false,
+        parent_applies_height_styles: false,
         block_stretch_ignores_margins: Line::FALSE,
     };
 }

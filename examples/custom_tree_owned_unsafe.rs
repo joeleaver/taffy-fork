@@ -190,7 +190,9 @@ impl CacheTree for StatelessLayoutTree {
     }
 
     fn cache_store(&mut self, node_id: NodeId, inputs: &taffy::LayoutInput, layout_output: taffy::LayoutOutput) {
-        unsafe { node_from_id_mut(node_id) }.cache.store(inputs, layout_output)
+        let node = unsafe { node_from_id_mut(node_id) };
+        let reads_parent_height = taffy::reads_parent_height(&node.style, inputs);
+        node.cache.store(inputs, layout_output, reads_parent_height)
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {

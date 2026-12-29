@@ -91,7 +91,7 @@ fn lay_out_with(parent: Parent, place: Place, sizes: (Dimension, Dimension, Dime
                 min_size: Size { width: auto(), height: min_height },
                 max_size: Size { width: auto(), height: max_height },
                 grid_template_columns: vec![GridTemplateComponent::Single(auto())],
-                table_rows: Some(TableRows { rows, sized: true }),
+                table_rows: Some(TableRows { rows, sized: true, ..Default::default() }),
                 ..Default::default()
             },
             &children,

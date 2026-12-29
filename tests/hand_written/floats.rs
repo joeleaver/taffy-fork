@@ -275,6 +275,7 @@ fn table_with_a_declared_width_fits_by_the_width_it_widens_to() {
                 table_rows: Some(taffy::TableRows {
                     rows: vec![taffy::TableRow { caption: false, section: 0, body: true }],
                     sized: true,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },

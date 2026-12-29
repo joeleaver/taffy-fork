@@ -311,6 +311,7 @@ impl GridItem {
             available_space,
             vertical_margins_are_collapsible: Line::FALSE,
             known_height_is_outer: false,
+            parent_applies_height_styles: false,
             block_stretch_ignores_margins: Line::FALSE,
         };
         // Kept apart from the cell's final layout, which this layout would otherwise evict on
@@ -528,12 +529,18 @@ impl GridItem {
                 self.min_max_keywords(tree, axis, grid_area_size, None, AvailableSpace::MinContent).0
             })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
-        // RINCH: a table's `height` and min height are its table box's, so its outer size in the
-        // block axis, its captions included, is measured, at them (rinch #3857). As the box's, a
-        // `height: 400px; max-height: stretch` table under 35px of captions sized its `auto` row
-        // 400, and its max height, that row, cut it to 400 where Chrome 159 makes both 435.
+        // RINCH: a table with a definite `height` contributes its min-content contribution (css-grid-1
+        // §6.6), its outer size, captions included, which is measured: its `height` is its table
+        // box's (rinch #3857). As the box's, a `height: 400px; max-height: stretch` table under 35px
+        // of captions sized its `auto` row 400, and its max height, that row, cut it to 400 where
+        // Chrome 159 makes both 435. With no definite `height` its `min-height` is the minimum as it
+        // stands, captions left out: a `min-height: 200px` one makes a `1fr` row 200 and overflows
+        // it at 235, in Chrome 159 too.
         if explicit.is_some() && axis == AbstractAxis::Block && self.resolves_own_height {
-            return None;
+            let own_height = self.size.height.maybe_resolve(grid_area_size.height, |val, basis| tree.calc(val, basis));
+            if own_height.is_some() {
+                return None;
+            }
         }
         if explicit.is_some() {
             return explicit;

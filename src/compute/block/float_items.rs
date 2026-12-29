@@ -54,7 +54,7 @@ fn float_item_input(
             Some(SizingKeywordResolution::Exact(width)) => (Some(width), AvailableSpace::Definite(width)),
             None => (None, AvailableSpace::Definite(available_width)),
         };
-    let item_known_height = resolve_stretch_height(
+    let item_stretch_height = resolve_stretch_height(
         item.size_style.height,
         c.container_percentage_resolution_height,
         item_non_auto_margin.vertical_axis_sum(),
@@ -64,14 +64,17 @@ fn float_item_input(
             tree,
             item,
             c,
-            Size { width: item_known_width, height: item_known_height },
+            Size { width: item_known_width, height: item_stretch_height },
             available_width,
             item_available_width,
             item_non_auto_margin.vertical_axis_sum(),
         )
     } else {
-        (item_known_width, item_known_height)
+        (item_known_width, item_stretch_height)
     };
+    // RINCH: a table's `height: stretch` is the room it fills, its wrapper's, captions included. It
+    // clamps its table box by its own min and max, as it does its own `height` (rinch #3857).
+    let item_known_height = if item.resolves_own_height { item_stretch_height } else { item_known_height };
     // In the container's own run mode: a container asked only its size must not lay
     // its floats out, or it overwrites their descendants' layouts with ones made for
     // the room of that question (a min-content width), which a later final layout
@@ -87,7 +90,8 @@ fn float_item_input(
         // A float establishes a new block formatting context: its margins do not
         // collapse with the margins of its children
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: false,
+        known_height_is_outer: item.resolves_own_height && item_known_height.is_some(),
+        parent_applies_height_styles: false,
         block_stretch_ignores_margins: Line::FALSE,
     };
     (inputs, item_non_auto_margin)

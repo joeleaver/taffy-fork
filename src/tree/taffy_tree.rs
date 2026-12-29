@@ -19,8 +19,8 @@ use crate::util::debug::{debug_log, debug_log_node};
 use crate::util::sys::{new_vec_with_capacity, ChildrenVec, Vec};
 
 use crate::compute::{
-    compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_root_layout, rounded_layout,
-    rounding_origin,
+    compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_root_layout, reads_parent_height,
+    rounded_layout, rounding_origin,
 };
 use crate::CacheTree;
 
@@ -251,7 +251,9 @@ impl<NodeContext> CacheTree for TaffyTree<NodeContext> {
     }
 
     fn cache_store(&mut self, node_id: NodeId, input: &LayoutInput, layout_output: LayoutOutput) {
-        self.nodes[node_id.into()].cache.store(input, layout_output)
+        let node = &mut self.nodes[node_id.into()];
+        let reads_parent_height = reads_parent_height(node.style.get(&self.default_style), input);
+        node.cache.store(input, layout_output, reads_parent_height)
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {
@@ -587,7 +589,7 @@ where
     }
 
     fn cache_store(&mut self, node_id: NodeId, input: &LayoutInput, layout_output: LayoutOutput) {
-        self.taffy.nodes[node_id.into()].cache.store(input, layout_output)
+        self.taffy.cache_store(node_id, input, layout_output)
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {
@@ -1205,6 +1207,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
                     available_space,
                     vertical_margins_are_collapsible: crate::geometry::Line::FALSE,
                     known_height_is_outer: false,
+                    parent_applies_height_styles: false,
                     block_stretch_ignores_margins: crate::geometry::Line::FALSE,
                 };
                 taffy_view.compute_child_layout(node, inputs, None).size

@@ -370,6 +370,7 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
                 run_mode: RunMode::ComputeSize,
                 vertical_margins_are_collapsible,
                 known_height_is_outer: false,
+                parent_applies_height_styles: false,
                 block_stretch_ignores_margins: Line::FALSE,
             },
         )
@@ -401,6 +402,7 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
                 run_mode: RunMode::ComputeSize,
                 vertical_margins_are_collapsible,
                 known_height_is_outer: false,
+                parent_applies_height_styles: false,
                 block_stretch_ignores_margins: Line::FALSE,
             },
         )
@@ -455,6 +457,7 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
                 run_mode: RunMode::PerformLayout,
                 vertical_margins_are_collapsible,
                 known_height_is_outer,
+                parent_applies_height_styles: false,
                 block_stretch_ignores_margins: Line::FALSE,
             },
         )
