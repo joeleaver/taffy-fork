@@ -100,11 +100,9 @@ pub(super) fn determine_flex_base_size(
 
         child.flex_basis = match flex_basis(tree, constants, available_space, child, &inputs) {
             // RINCH: a table's `height` or flex basis is its table box's, and its flex base size its
-            // wrapper's, its captions included (Chrome 159, rinch #3869): measured at it
+            // wrapper's, its captions included (Chrome 159, rinch #3869)
             FlexBasis::Resolved(flex_basis) if is_column_table(dir, child) => {
-                let known_dimensions = inputs.known_dimensions.with_main(dir, Some(flex_basis));
-                let available_space = Size::MAX_CONTENT.with_cross(dir, inputs.measure_cross);
-                measure_main_size(tree, child, known_dimensions, &inputs, available_space, dir)
+                flex_basis + captions_height(tree, child, &inputs, flex_basis, dir)
             }
             FlexBasis::Resolved(flex_basis) => flex_basis,
             FlexBasis::Measure(child_available_space) => {
@@ -118,14 +116,7 @@ pub(super) fn determine_flex_base_size(
             // RINCH: a table is never shorter than its rows and captions, whatever its `height`, flex
             // basis, min or max height (CSS 2.2 §17.5.3): they are a floor under its main size, as
             // its columns are under its width below (Chrome 159, rinch #3869)
-            let content = measure_main_size(
-                tree,
-                child,
-                inputs.known_dimensions,
-                &inputs,
-                Size::MIN_CONTENT.with_cross(dir, inputs.measure_cross),
-                dir,
-            );
+            let content = table_content_height(tree, child, &inputs, dir);
             let style_minimum = if has_style_minimum { child.resolved_minimum_main_size } else { 0.0 };
             child.resolved_minimum_main_size = style_minimum.max(content);
         } else if !has_style_minimum {
@@ -236,6 +227,36 @@ fn measure_main_size(
         block_stretch_ignores_margins: Line::FALSE,
     };
     tree.compute_child_layout(child.node, layout_input).size.main(dir)
+}
+
+/// RINCH (rinch #3869): the least height of the wrapper of `child`, a table in a column: its rows,
+/// spacing, padding, border and captions
+fn table_content_height(
+    tree: &mut impl LayoutFlexboxContainer,
+    child: &FlexItem,
+    inputs: &ItemMeasureInputs,
+    dir: FlexDirection,
+) -> f32 {
+    let available_space = Size::MIN_CONTENT.with_cross(dir, inputs.measure_cross);
+    measure_main_size(tree, child, inputs.known_dimensions, inputs, available_space, dir)
+}
+
+/// RINCH (rinch #3869): what the captions of `child`, a table in a column, add to its table box.
+///
+/// It is what the table measures past a table box no shorter than its rows. One shorter grows to
+/// them, which is no part of its flex base size: a `flex: 1 1 0` table beside a `flex: 1` box shares
+/// a 300px column evenly with it, 150 each, its row 30 tall or not (Chrome 159).
+fn captions_height(
+    tree: &mut impl LayoutFlexboxContainer,
+    child: &FlexItem,
+    inputs: &ItemMeasureInputs,
+    table_box: f32,
+    dir: FlexDirection,
+) -> f32 {
+    let table_box = table_box.max(table_content_height(tree, child, inputs, dir));
+    let known_dimensions = inputs.known_dimensions.with_main(dir, Some(table_box));
+    let available_space = Size::MIN_CONTENT.with_cross(dir, inputs.measure_cross);
+    measure_main_size(tree, child, known_dimensions, inputs, available_space, dir) - table_box
 }
 
 /// RINCH (rinch #3869): whether `child` is a table in a column, where its main size is its wrapper's

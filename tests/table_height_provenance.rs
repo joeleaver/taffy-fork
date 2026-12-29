@@ -11,6 +11,9 @@ use taffy::{Float, TableRow, TableRows, WrapperHeights};
 const BODY: TableRow = TableRow { caption: false, section: 0, body: true };
 const CAPTION: TableRow = TableRow { caption: true, section: 0, body: false };
 
+/// What a case says of a style
+type Restyle = fn(&mut Style);
+
 /// A box `h` tall and 40px wide at row line `row`, stretched in its row.
 fn cell(tree: &mut TaffyTree<()>, row: i16, h: f32) -> NodeId {
     let content =
@@ -70,8 +73,7 @@ fn heights(tree: &mut TaffyTree<()>, root: NodeId, node: NodeId, row: NodeId) ->
 /// In a 300px column beside a compressible 100px box: the captioned table (and its row).
 #[test]
 fn a_column_sizes_the_wrapper() {
-    type Case = (&'static str, fn(&mut Style), (f32, f32));
-    let cases: [Case; 10] = [
+    let cases: [(&str, Restyle, (f32, f32)); 10] = [
         ("min-height: 200px", |s| s.min_size.height = length(200.0), (200.0, 165.0)),
         ("min-height: 80px", |s| s.min_size.height = length(80.0), (80.0, 45.0)),
         ("min-height: 40px", |s| s.min_size.height = length(40.0), (65.0, 30.0)),
@@ -113,7 +115,7 @@ fn a_column_sizes_the_wrapper() {
 /// An `auto` column is as tall as the wrapper its table comes out with.
 #[test]
 fn an_auto_column_holds_the_wrapper() {
-    let cases: [(fn(&mut Style), f32); 3] = [
+    let cases: [(Restyle, f32); 3] = [
         (|s| s.size.height = length(400.0), 435.0),
         (|s| s.flex_basis = length(100.0), 135.0),
         (|s| s.min_size.height = length(200.0), 200.0),
@@ -131,7 +133,7 @@ fn an_auto_column_holds_the_wrapper() {
 /// ([`TableRows::wrapper_heights`]); a length is the table box's.
 #[test]
 fn a_resolved_stretch_is_the_wrappers() {
-    let cases: [(WrapperHeights, fn(&mut Style)); 3] = [
+    let cases: [(WrapperHeights, Restyle); 3] = [
         (WrapperHeights { size: true, ..Default::default() }, |s| s.size.height = length(300.0)),
         (WrapperHeights { min: true, ..Default::default() }, |s| s.min_size.height = length(300.0)),
         (WrapperHeights { max: true, ..Default::default() }, |s| {
@@ -171,7 +173,7 @@ fn a_floats_stretch_is_the_wrappers() {
 /// it stands, and its `height` its outer size, captions included.
 #[test]
 fn a_flexible_rows_minimum() {
-    let cases: [(fn(&mut Style), f32); 2] =
+    let cases: [(Restyle, f32); 2] =
         [(|s| s.min_size.height = length(200.0), 200.0), (|s| s.size.height = length(200.0), 235.0)];
     for (style, expected) in cases {
         let mut tree: TaffyTree<()> = TaffyTree::new();
@@ -192,12 +194,44 @@ fn a_flexible_rows_minimum() {
     }
 }
 
+/// A fixed limit of the row does not cap a table's `height`, as it caps an automatic minimum.
+#[test]
+fn a_rows_fixed_limit_does_not_cap_a_tables_height() {
+    for (captions, expected) in [(false, 200.0), (true, 235.0)] {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let (table, row) = table(&mut tree, captions, |s| s.size.height = length(200.0));
+        let grid = Style { grid_template_rows: vec![minmax(auto(), length(40.0))], ..parent(Display::Grid, auto()) };
+        let root = tree.new_with_children(grid, &[table]).unwrap();
+        assert_eq!(heights(&mut tree, root, table, row), (expected, 200.0));
+        assert_eq!(tree.unrounded_layout(root).size.height, expected);
+    }
+}
+
+/// A table's rows are no part of its flex base size, only a floor under what it flexes to: a `flex:
+/// 1 1 0` one shares a 300px column evenly with a `flex: 1` box, but for its captions.
+#[test]
+fn a_zero_basis_table_shares_a_column() {
+    for (captions, expected) in [(false, (150.0, 150.0)), (true, (167.5, 132.5))] {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let flex = |s: &mut Style| {
+            s.flex_grow = 1.0;
+            s.flex_basis = length(0.0);
+        };
+        let (table, row) = table(&mut tree, captions, flex);
+        let mut beside = Style::default();
+        flex(&mut beside);
+        let beside = tree.new_leaf(beside).unwrap();
+        let root = tree.new_with_children(column(length(300.0)), &[table, beside]).unwrap();
+        assert_eq!(heights(&mut tree, root, table, row), expected);
+    }
+}
+
 /// A box that resolves its own height from its parent's is measured again under a parent of another
 /// height, as a fresh layout measures it: a table with captions, one without, and any other box
 /// whose percentage min or max height its measure applies.
 #[test]
 fn a_relayout_in_another_height_is_a_fresh_layout() {
-    let styles: [(&str, fn(&mut Style)); 6] = [
+    let styles: [(&str, Restyle); 6] = [
         ("max-height: 50%", |s| {
             s.size.height = length(400.0);
             s.max_size.height = percent(0.5);
@@ -252,5 +286,21 @@ fn a_relayout_in_another_height_is_a_fresh_layout() {
                 }
             }
         }
+    }
+}
+
+/// A table with `height: stretch` in a centring row is centred at the height its own max leaves it.
+#[test]
+fn a_row_aligns_a_stretched_table_at_its_own_height() {
+    for (captions, max, expected) in [(false, 200.0, 50.0), (true, 200.0, 32.5), (true, 400.0, 0.0)] {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let (table, _) = table(&mut tree, captions, |s| {
+            s.size.height = Dimension::stretch();
+            s.max_size.height = length(max);
+        });
+        let row = Style { align_items: Some(AlignItems::CENTER), ..parent(Display::Flex, length(300.0)) };
+        let root = tree.new_with_children(row, &[table]).unwrap();
+        tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(tree.unrounded_layout(table).location.y, expected, "{captions} {max}");
     }
 }

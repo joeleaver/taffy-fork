@@ -471,7 +471,7 @@ fn resolve_flexible_lengths_of_lines(flex_lines: &mut [FlexLine], constants: &Al
 /// Returns the total cross size of the lines.
 #[inline(never)]
 fn cross_sizes_and_alignment(
-    tree: &impl LayoutFlexboxContainer,
+    tree: &mut impl LayoutFlexboxContainer,
     known_dimensions: Size<Option<f32>>,
     flex_lines: &mut [FlexLine],
     constants: &mut AlgoConstants,
