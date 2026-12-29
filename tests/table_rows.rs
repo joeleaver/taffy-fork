@@ -56,7 +56,7 @@ fn table(
                         })
                     })
                     .collect(),
-                table_rows: Some(TableRows { rows: kinds, sized: true }),
+                table_rows: Some(TableRows { rows: kinds, sized: true, ..Default::default() }),
                 ..Default::default()
             },
             cells,
@@ -215,7 +215,7 @@ fn imposed_table(tree: &mut TaffyTree<()>, extra: impl FnOnce(&mut Style)) -> No
             GridTemplateComponent::Single(minmax(length(30.0), auto())),
             GridTemplateComponent::Single(minmax(length(35.0), auto())),
         ],
-        table_rows: Some(TableRows { rows: body(2), sized: true }),
+        table_rows: Some(TableRows { rows: body(2), sized: true, ..Default::default() }),
         ..Default::default()
     };
     extra(&mut style);

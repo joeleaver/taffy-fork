@@ -7,14 +7,15 @@
 //! helpers that return before the recursive calls.
 use super::container::{ContainerSize, Grid};
 use super::item_alignment::align_and_position_item;
-use super::types::GridTrack;
+use super::types::{GridItem, GridTrack};
 use super::OriginZeroLine;
 #[cfg(feature = "detailed_layout_info")]
 use super::{DetailedGridInfo, DetailedGridItemsInfo, DetailedGridTracksInfo};
 use crate::geometry::{InBothAbsAxis, Line, Rect, Size};
-use crate::style::Position;
+use crate::style::{Position, TableRows};
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Baselines, Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
+use crate::util::sys::f32_min;
 use crate::{BoxGenerationMode, CoreStyle, GridItemStyle, LayoutGridContainer};
 
 /// Step 9: size, align and position the grid's items, and its hidden and absolutely positioned
@@ -342,6 +343,8 @@ fn grid_output<Tree: LayoutGridContainer>(
     // Layout containment suppresses the box's baseline for baseline-alignment purposes
     let grid_container_baseline: Option<f32> = if contain.suppresses_baseline() {
         None
+    } else if let Some(table) = &grid.table_rows {
+        table_first_baseline(table, items)
     } else {
         // Sort items by row start position so that we can iterate items in groups which are in the same row
         items.sort_by_key(|item| item.row_indexes.start);
@@ -382,4 +385,18 @@ fn grid_output<Tree: LayoutGridContainer>(
         scrollable_overflow_rect,
         Baselines::from_first(grid_container_baseline),
     )
+}
+
+/// RINCH (rinch #3857): a table's first baseline: the bottom of its first row, below which a cell
+/// spanning several rows reaches. Its captions, above or below its table box, are passed over: a table
+/// of `height: 150px` under a 20px caption has it at 170, over a 26px one at 150. One with captions
+/// alone has none, and takes its wrapper's bottom (all Chrome 159's).
+///
+/// The line of a cell aligned on its row's baseline ([`crate::Style::table_row_baseline`]) is not
+/// taken, as it was not.
+#[inline(never)]
+fn table_first_baseline(table: &TableRows, items: &[GridItem]) -> Option<f32> {
+    let rows = || items.iter().filter(|item| !table.is_caption(item.row.start.0));
+    let first_row = rows().map(|item| item.row.start).min()?;
+    rows().filter(|item| item.row.start == first_row).map(|item| item.y_position + item.height).reduce(f32_min)
 }

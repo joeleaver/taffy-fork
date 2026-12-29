@@ -7,6 +7,7 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
+use super::base_size::is_column_table;
 use super::{horizontal_cross_less_margins, sum_axis_gaps, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
 use crate::style::{AlignSelf, AvailableSpace};
@@ -280,6 +281,12 @@ fn intrinsic_main_contribution_inputs(
     basis_measured_alike: bool,
 ) -> Contribution {
     let dir = constants.dir;
+    // RINCH: a table in a column takes the main size it was found to have, its wrapper's: its
+    // `height`, min and max below are not all its wrapper's (Chrome 159, rinch #3869: a `height:
+    // 100px` table under 35px of captions makes an `auto` column 135)
+    if is_column_table(dir, item) {
+        return Contribution::Known(item.hypothetical_outer_size.main(dir));
+    }
     // RINCH: a compressible replaced item's min-content contribution in a row is computed with its
     // percentages resolved against zero (css-sizing-3 §5.2.2): its length `min-width`, or nothing,
     // floored by its padding and border. Its length `width` or flex basis gives way (rinch #2431,

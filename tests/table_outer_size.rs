@@ -35,6 +35,7 @@ fn table(tree: &mut TaffyTree<()>, content_w: f32, size: Size<Dimension>, extra:
             table_rows: Some(TableRows {
                 rows: vec![TableRow { caption: false, section: 0, body: true }],
                 sized: true,
+                ..Default::default()
             }),
             ..extra
         },
@@ -229,6 +230,7 @@ fn a_table_between_left_and_right_shrinks_to_fit_their_room() {
                         table_rows: Some(TableRows {
                             rows: vec![TableRow { caption: false, section: 0, body: true }],
                             sized: true,
+                            ..Default::default()
                         }),
                         ..Default::default()
                     },

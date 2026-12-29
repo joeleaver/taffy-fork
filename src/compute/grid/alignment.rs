@@ -99,8 +99,15 @@ pub(super) fn align_item_within_area(
         end: margin.end.unwrap_or(auto_margin_size),
     };
 
+    // An in-flow item's auto margins take its alignment's place in their axis, with room left for them
+    // or not: one larger than its area starts at the area's start (css-grid-1 §10.2). `center` put a
+    // `margin: 0 auto; min-width: 100%` item before it, out of a scroll container's reach (rinch #3857).
     let overflows = resolved_size + non_auto_margin.sum() > grid_area_size;
-    let alignment_keyword = resolve_self_alignment_safety(alignment_style, overflows);
+    let alignment_keyword = if auto_margin_count > 0 && position != Position::Absolute {
+        AlignItemsKeyword::Start
+    } else {
+        resolve_self_alignment_safety(alignment_style, overflows)
+    };
 
     // Compute offset in the axis
     let alignment_based_offset = match alignment_keyword {

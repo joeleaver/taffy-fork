@@ -1627,6 +1627,15 @@ impl TryFrom<&str> for RepetitionCount {
         }
     }
 }
+/// The keywords alone, as `TryFrom<&str>` takes them. With the `parse` feature, `FromStr` is the CSS
+/// parser's, which takes a count too.
+#[cfg(not(feature = "parse"))]
+impl core::str::FromStr for RepetitionCount {
+    type Err = InvalidStringRepetitionValue;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
 
 #[cfg(feature = "parse")]
 impl FromCss for RepetitionCount {
@@ -1993,4 +2002,29 @@ pub struct TableRows {
     /// than them, and grown to them when it is shorter (CSS 2.2 §17.5.3). `false` for a block
     /// standing for an anonymous table, whose height is its own.
     pub sized: bool,
+    /// RINCH (rinch #3857): which of the table's own height styles are its wrapper's, its captions
+    /// included, rather than its table box's. A `stretch` one always is; an embedder that resolves
+    /// a `stretch` to a length itself (the containing block is not the parent) says so here.
+    pub wrapper_heights: WrapperHeights,
+}
+
+impl TableRows {
+    /// Whether the row `index` rows after the first grid line is a caption's
+    #[cfg(feature = "grid")]
+    pub(crate) fn is_caption(&self, index: i16) -> bool {
+        usize::try_from(index).ok().and_then(|index| self.rows.get(index)).is_some_and(|row| row.caption)
+    }
+}
+
+/// RINCH: which of a table's `height`, `min-height` and `max-height` hold its captions
+/// ([`TableRows::wrapper_heights`])
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct WrapperHeights {
+    /// Its `height`
+    pub size: bool,
+    /// Its `min-height`
+    pub min: bool,
+    /// Its `max-height`
+    pub max: bool,
 }

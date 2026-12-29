@@ -36,7 +36,7 @@ pub use self::grid::{
     ExpandedMaxTrackSizingFunction, ExpandedMinTrackSizingFunction, GenericGridPlacement, GenericGridTemplateComponent,
     GenericRepetition, GridAutoFlow, GridAutoTracks, GridContainerStyle, GridItemStyle, GridPlacement,
     GridTemplateComponent, GridTemplateRepetition, GridTemplateTracks, MaxTrackSizingFunction, MinTrackSizingFunction,
-    RepetitionCount, TableRow, TableRows, TrackSizingFunction,
+    RepetitionCount, TableRow, TableRows, TrackSizingFunction, WrapperHeights,
 };
 #[cfg(feature = "grid")]
 pub(crate) use self::grid::{GridAreaAxis, GridAreaEnd};
@@ -105,6 +105,13 @@ pub trait CoreStyle {
     /// <https://drafts.csswg.org/css-sizing-3/#min-content-zero>
     #[inline(always)]
     fn is_compressible_replaced(&self) -> bool {
+        false
+    }
+    /// RINCH: whether it is a table ([`Style::table_rows`], sized), which holds its height by its own
+    /// min and max heights, measured or handed to it, as its parent does not.
+    /// [`crate::compute_leaf_layout`] asks it for a table with nothing in it (rinch #3857).
+    #[inline(always)]
+    fn applies_own_height_limits(&self) -> bool {
         false
     }
     /// Which box do size styles apply to
@@ -980,6 +987,13 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
         self.item_is_replaced
     }
     #[inline(always)]
+    fn applies_own_height_limits(&self) -> bool {
+        #[cfg(feature = "grid")]
+        return self.table_rows.as_ref().is_some_and(|t| t.sized);
+        #[cfg(not(feature = "grid"))]
+        false
+    }
+    #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {
         self.box_sizing
     }
@@ -1051,6 +1065,10 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn is_compressible_replaced(&self) -> bool {
         (*self).is_compressible_replaced()
+    }
+    #[inline(always)]
+    fn applies_own_height_limits(&self) -> bool {
+        (*self).applies_own_height_limits()
     }
     #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {

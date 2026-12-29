@@ -5,6 +5,7 @@
 //! is a spine: the item's inputs and its placement are found in helpers that return before and
 //! run after its layout. Split out of `flexbox.rs` (rinch #3595); those two helpers run once per
 //! item and are `#[inline]`: see `compute`'s "stack per level" note.
+use super::base_size::is_column_table;
 use super::{item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
@@ -60,8 +61,9 @@ fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> Layout
         parent_size: node_inner_size,
         available_space: container_size.map(|s| s.into()),
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: item.resolves_own_height
-            && if constants.is_row { item.cross_is_outer } else { item.main_is_outer },
+        // RINCH: a table's main size in a column is always its wrapper's (rinch #3869)
+        known_height_is_outer: item.resolves_own_height && (!constants.is_row || item.cross_is_outer),
+        parent_applies_height_styles: is_column_table(constants.dir, item),
         block_stretch_ignores_margins: Line::FALSE,
     }
 }

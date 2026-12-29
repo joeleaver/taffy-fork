@@ -146,8 +146,14 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
         )
         .maybe_add(box_sizing_adjustment);
     // RINCH (rinch #1275): a `stretch` min or max size fills the containing block
-    let (min_size, max_size) =
+    let (mut min_size, mut max_size) =
         with_own_stretch((min_size, max_size), &style, inputs, &|val, basis| tree.calc(val, basis));
+    // RINCH (rinch #3869): a column flex container holds a table's wrapper by its min and max
+    // heights itself, and says so
+    if inputs.parent_applies_height_styles {
+        min_size.height = None;
+        max_size.height = None;
+    }
     let mut preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
@@ -182,10 +188,16 @@ pub(super) fn grid_setup<Tree: LayoutGridContainer>(
     // table's own min and max heights), rather than one resolved from the table's own `height`, min
     // or max height or flex basis, which are its table box's, the captions outside it (CSS 2.2 §17.4).
     // The parent says which ([`LayoutInput::known_height_is_outer`], rinch #2596).
-    let height_holds_captions = inputs.known_height_is_outer && known_dimensions.height.is_some();
     // RINCH: so is a `stretch` min or max height: it fills the room as the wrapper (Chrome 159,
-    // rinch #3857), where a length or percentage is the table box's.
-    let stretch_height_limits = (style.min_size().height.is_stretch(), style.max_size().height.is_stretch());
+    // rinch #3857), where a length or percentage is the table box's, unless the embedder resolved
+    // it from a `stretch` ([`crate::TableRows::wrapper_heights`]).
+    let wrapper_heights = style.table_rows().map(|table| table.wrapper_heights).unwrap_or_default();
+    let height_holds_captions = (inputs.known_height_is_outer && known_dimensions.height.is_some())
+        || (wrapper_heights.size && !inputs.parent_applies_height_styles);
+    let stretch_height_limits = (
+        wrapper_heights.min || style.min_size().height.is_stretch(),
+        wrapper_heights.max || style.max_size().height.is_stretch(),
+    );
 
     // Scrollbar gutters are reserved when the `overflow` property is set to `Overflow::Scroll`.
     // However, the axis are switched (transposed) because a node that scrolls vertically needs

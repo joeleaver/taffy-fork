@@ -44,7 +44,7 @@ pub(super) fn resolve_width_keywords(
 /// min and max size once its `width` is known: a content keyword is its content's height at that
 /// width, `stretch` its area less its margins. Where the item has no height of its own or from
 /// a stretch, it is laid out at its content's height, which a content keyword is anyway, so it is
-/// not measured for one.
+/// not measured for one, unless its max height can hold it under that (rinch #3857).
 #[inline(never)]
 pub(super) fn resolve_height_keywords(
     tree: &mut impl LayoutGridContainer,
@@ -56,7 +56,7 @@ pub(super) fn resolve_height_keywords(
     (mut min_size, mut max_size): (Size<Option<f32>>, Size<Option<f32>>),
 ) -> (Size<Option<f32>>, Size<Option<f32>>) {
     let resolve = |tree: &mut _, style: Dimension| {
-        if height.is_none() && !style.is_stretch() {
+        if height.is_none() && !style.is_stretch() && item.max_size.height.is_none() {
             return None;
         }
         resolve_min_max_keyword(

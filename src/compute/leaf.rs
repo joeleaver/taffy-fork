@@ -4,7 +4,7 @@ use crate::compute::common::sizing_keyword::with_own_stretch;
 #[cfg(feature = "content_size")]
 use crate::geometry::Rect;
 use crate::geometry::Size;
-use crate::style::{AvailableSpace, Overflow, Position};
+use crate::style::{AvailableSpace, Dimension, Overflow, Position};
 use crate::tree::{Baselines, CollapsibleMarginSet, RunMode};
 use crate::tree::{LayoutInput, LayoutOutput, SizingMode};
 use crate::util::debug::debug_log;
@@ -35,10 +35,34 @@ where
     let pb_sum = padding_border.sum_axes();
     let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
 
+    // RINCH (rinch #3857): an empty table is a leaf, and its parent leaves its min and max heights to it
+    // as to any other table: whatever the sizing mode and whether its height is known, as in
+    // `compute_grid_layout`, so that it measures as tall as it is laid out. A flex row measures it with
+    // no known height: without them a `min-height: 150px` one made the row 0 tall and overflowed it. A
+    // column holds it itself.
+    let own_height_limits = style.applies_own_height_limits().then(|| {
+        if inputs.parent_applies_height_styles {
+            return (None, None);
+        }
+        let size = style.size().maybe_resolve(parent_size, &resolve_calc_value);
+        let limit = |limit: Size<Dimension>| {
+            limit
+                .maybe_resolve(parent_size, &resolve_calc_value)
+                .maybe_transfer_aspect_ratio(size, style.aspect_ratio())
+                .maybe_add(box_sizing_adjustment)
+        };
+        let limits = (limit(style.min_size()), limit(style.max_size()));
+        let (min, max) = with_own_stretch(limits, style, &inputs, &resolve_calc_value);
+        (min.height, max.height)
+    });
+    if let Some((min_height, max_height)) = own_height_limits {
+        known_dimensions.height = known_dimensions.height.maybe_clamp(min_height, max_height);
+    }
+
     // Resolve node's preferred/min/max sizes (width/heights) against the available space (percentages resolve to pixel values)
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
     let mut ratio_height_is_content_floor = false;
-    let (node_size, node_min_size, node_max_size, aspect_ratio) = match sizing_mode {
+    let (node_size, mut node_min_size, mut node_max_size, aspect_ratio) = match sizing_mode {
         SizingMode::ContentSize => {
             let node_size = known_dimensions;
             let node_min_size = Size::NONE;
@@ -76,6 +100,10 @@ where
             (node_size, style_min_size, style_max_size, aspect_ratio)
         }
     };
+    if let Some((min_height, max_height)) = own_height_limits {
+        node_min_size.height = min_height;
+        node_max_size.height = max_height;
+    }
 
     // Scrollbar gutters are reserved when the `overflow` property is set to `Overflow::Scroll`.
     // However, the axis are switched (transposed) because a node that scrolls vertically needs

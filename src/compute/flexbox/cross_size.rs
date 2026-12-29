@@ -10,6 +10,7 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
+use super::base_size::is_column_table;
 use super::sum_axis_gaps;
 use super::{horizontal_cross_less_margins, item_known_dimension_definiteness, AlgoConstants, FlexItem, FlexLine};
 use crate::geometry::{Line, Size};
@@ -246,7 +247,8 @@ fn hypothetical_cross_layout_input(
             height: if constants.is_row { inputs.available_cross } else { inputs.known_main },
         },
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: false,
+        known_height_is_outer: is_column_table(constants.dir, child),
+        parent_applies_height_styles: is_column_table(constants.dir, child),
         block_stretch_ignores_margins: Line::FALSE,
     }
 }
@@ -388,7 +390,11 @@ fn baseline_layout_input(
             },
         },
         vertical_margins_are_collapsible: Line::FALSE,
-        known_height_is_outer: false,
+        // RINCH: as the item is laid out in the end: a table's hypothetical height is its wrapper's,
+        // captions included. As its table box's, a bottom caption put the baseline of a table with no
+        // line in its cells one caption too low (rinch #3857).
+        known_height_is_outer: child.resolves_own_height && (!constants.is_row || child.cross_is_outer),
+        parent_applies_height_styles: is_column_table(constants.dir, child),
         block_stretch_ignores_margins: Line::FALSE,
     }
 }
@@ -526,7 +532,7 @@ pub(super) fn handle_align_content_stretch(
 ///   **Note that this step does not affect the main size of the flex item, even if it has an intrinsic aspect ratio**.
 #[inline]
 pub(super) fn determine_used_cross_size(
-    tree: &impl LayoutFlexboxContainer,
+    tree: &mut impl LayoutFlexboxContainer,
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
 ) {
@@ -579,7 +585,16 @@ pub(super) fn determine_used_cross_size(
                     // what is left of the stretch after its captions (Chrome 156).
                     child.cross_is_outer = true;
                     if constants.is_row && child.resolves_own_height {
-                        stretched
+                        drop(child_style);
+                        // It is as tall as it lays itself out in that stretch, which its alignment
+                        // (not a stretch, under `height: stretch`) places: a `max-height: 200px`
+                        // one in a 300px line under `align-items: center` starts 50 down in Chrome
+                        // 159 (rinch #3857).
+                        if child.align_self == AlignSelf::STRETCH {
+                            stretched
+                        } else {
+                            measure_stretched_table(tree, constants, child, stretched)
+                        }
                     } else {
                         clamped
                     }
@@ -594,4 +609,30 @@ pub(super) fn determine_used_cross_size(
             );
         }
     }
+}
+
+/// RINCH (rinch #3857): the height a table in a row, `child`, lays itself out at when stretched to
+/// `height`: its min and max heights hold its table box, and it grows to its rows
+#[inline(never)]
+fn measure_stretched_table(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    height: f32,
+) -> f32 {
+    let known_dimensions = Size { width: child.target_size.width, height };
+    let layout_input = LayoutInput {
+        run_mode: RunMode::ComputeSize,
+        sizing_mode: SizingMode::ContentSize,
+        axis: RequestedAxis::Vertical,
+        known_dimensions: known_dimensions.map(Some),
+        known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
+        parent_size: constants.node_inner_size,
+        available_space: known_dimensions.map(AvailableSpace::Definite),
+        vertical_margins_are_collapsible: Line::FALSE,
+        known_height_is_outer: true,
+        parent_applies_height_styles: false,
+        block_stretch_ignores_margins: Line::FALSE,
+    };
+    tree.compute_child_layout(child.node, layout_input).size.height
 }

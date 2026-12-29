@@ -568,6 +568,7 @@ fn in_flow_item_input(
         available_space: c.available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
         vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
         known_height_is_outer: table_stretch_height.is_some(),
+        parent_applies_height_styles: false,
         // Only an item with a `stretch` min or max height reads it, so only such an item is
         // given it: every other item's cache key stays as it was
         block_stretch_ignores_margins: if item.min_max_keywords && has_block_stretch_min_max(tree, item) {
