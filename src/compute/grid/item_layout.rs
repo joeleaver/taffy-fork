@@ -16,7 +16,7 @@ use crate::geometry::{InBothAbsAxis, Line, Rect, Size};
 use crate::style::{Position, TableRows};
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Baselines, Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
-use crate::util::sys::f32_max;
+use crate::util::sys::{f32_max, f32_min};
 use crate::{BoxGenerationMode, CoreStyle, GridItemStyle, LayoutGridContainer};
 
 /// Step 9: size, align and position the grid's items, and its hidden and absolutely positioned
@@ -81,6 +81,7 @@ pub(super) fn position_children<Tree: LayoutGridContainer>(
         if item.table_row_baseline {
             item.baseline = placed.first_baseline;
         }
+        item.bottom_inset = placed.bottom_inset;
 
         #[cfg(feature = "content_size")]
         {
@@ -395,9 +396,9 @@ fn grid_output<Tree: LayoutGridContainer>(
 
 /// RINCH (rinch #3857): a table's first baseline: its first row's, its captions, above or below its
 /// table box, passed over. A row has the baseline its cells are aligned on, the lowest of theirs
-/// ([`crate::Style::table_row_baseline`]), or else its bottom, below which a cell spanning several rows
-/// reaches; one without a cell has its top, whatever its height (rinch #3970): under a 20px caption
-/// it is at 20. A table of captions alone has none, and takes its wrapper's bottom (all Chrome 159's).
+/// ([`crate::Style::table_row_baseline`]), or else the bottom of its cells' content: the row's own less
+/// the smallest bottom padding and border of its cells. One without a cell has its top, whatever its
+/// height (rinch #3970): under a 20px caption it is at 20. A table of captions alone has none, and takes its wrapper's bottom (all Chrome 159's).
 ///
 /// `negative_implicit` is the number of row tracks before the first grid line.
 #[inline(never)]
@@ -416,12 +417,12 @@ fn table_first_baseline(
         .map(|(k, track)| (k as i16 - negative_implicit as i16, track))
         .find(|(row, _)| !table.is_caption(*row))?;
     let cells = || items.iter().filter(|item| item.row.start.0 == first_row);
-    if cells().next().is_none() {
+    let Some(bottom_inset) = cells().map(|item| item.bottom_inset).reduce(f32_min) else {
         return Some(track.offset);
-    }
+    };
     cells()
         .filter(|item| item.table_row_baseline)
         .filter_map(|item| Some(item.y_position + item.baseline?))
         .reduce(f32_max)
-        .or(Some(track.offset + track.base_size))
+        .or(Some(track.offset + f32_max(track.base_size - bottom_inset, 0.0)))
 }

@@ -623,6 +623,28 @@ impl Size<Option<f32>> {
         }
     }
 
+    /// RINCH (rinch #3998): [`Self::maybe_apply_aspect_ratio`] for a border-box size: the ratio is of
+    /// the `box-sizing` box, and `box_sizing_adjustment` is the padding and border a `content-box`
+    /// size leaves out. A `2/1` item with `padding: 4px` stretched to a 24px row is 40 wide, not 48.
+    pub fn maybe_apply_box_sizing_aspect_ratio(
+        self,
+        aspect_ratio: Option<f32>,
+        box_sizing_adjustment: Size<f32>,
+    ) -> Size<Option<f32>> {
+        let content = |outer: f32, adjustment: f32| f32_max(outer - adjustment, 0.0);
+        match (self.width, self.height, aspect_ratio) {
+            (Some(width), None, Some(ratio)) => {
+                let height = content(width, box_sizing_adjustment.width) / ratio + box_sizing_adjustment.height;
+                Size { width: Some(width), height: Some(height) }
+            }
+            (None, Some(height), Some(ratio)) => {
+                let width = content(height, box_sizing_adjustment.height) * ratio + box_sizing_adjustment.width;
+                Size { width: Some(width), height: Some(height) }
+            }
+            _ => self,
+        }
+    }
+
     /// RINCH (#1562): [`Self::maybe_apply_aspect_ratio`], except that a height derived from the
     /// width is left `None` when `height_is_content_floor` (the box's
     /// `CoreStyle::ratio_height_is_content_floor`): that height is a floor under the box's

@@ -203,7 +203,7 @@ fn resolve_min_max_keywords(
             inputs.parent_size,
             Size { width: inputs.measure_cross, height: available_space.height },
         ),
-        None => (Size::NONE, constants.node_inner_size, available_space),
+        None => (Size::NONE, constants.parent_size_of(child), available_space),
     };
     let resolve = |tree: &mut _, style| {
         resolve_min_max_keyword(tree, child.node, style, axis, known_dimensions, parent_size, available_space, stretch)
@@ -359,9 +359,9 @@ fn item_measure_inputs(
     };
     drop(child_style);
     let child_parent_size = if percent_of_parent {
-        Size::from_cross(dir, cross_axis_parent_size).with_main(dir, constants.node_inner_size.main(dir))
+        constants.parent_size_of(child)
     } else {
-        Size::from_cross(dir, cross_axis_parent_size)
+        constants.parent_size_of(child).with_main(dir, None)
     };
 
     // Available space for child sizing

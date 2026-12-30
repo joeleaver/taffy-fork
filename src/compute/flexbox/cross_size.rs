@@ -118,14 +118,15 @@ fn resolve_cross_min_max_keywords(
         width: AvailableSpace::Definite(child.target_size.width),
         height: available_space.height.map_definite_value(|val| constants.divided_cross_space(val)),
     };
+    let (node, parent_size) = (child.node, constants.parent_size_of(child));
     let resolve = |tree: &mut _, style| {
         resolve_min_max_keyword(
             tree,
-            child.node,
+            node,
             style,
             AbsoluteAxis::Vertical,
             known_dimensions,
-            constants.node_inner_size,
+            parent_size,
             available_space,
             stretch,
         )
@@ -189,7 +190,7 @@ fn hypothetical_cross_inputs(
     let child_available_cross = match resolve_sizing_keyword(
         child.size_style.cross(constants.dir),
         cross_stretch_size,
-        constants.node_inner_size.cross(constants.dir),
+        constants.parent_size_of(child).cross(constants.dir),
     ) {
         Some(SizingKeywordResolution::Measure(available)) => available,
         _ => child_available_cross,
@@ -240,7 +241,7 @@ fn hypothetical_cross_layout_input(
             height: if constants.is_row { child_cross } else { child.target_size.height.into() },
         },
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.node_inner_size,
+        parent_size: constants.parent_size_of(child),
         available_space: Size {
             width: if constants.is_row { inputs.known_main } else { inputs.available_cross },
             height: if constants.is_row { inputs.available_cross } else { inputs.known_main },
@@ -294,7 +295,7 @@ fn columns_minimum_width(
     tree.measure_child_size(
         child.node,
         Size::NONE,
-        constants.node_inner_size,
+        constants.parent_size_of(child),
         Size { width: AvailableSpace::MinContent, height: known_main },
         SizingMode::ContentSize,
         crate::AbsoluteAxis::Horizontal,
@@ -373,7 +374,7 @@ fn baseline_layout_input(
             },
         },
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.node_inner_size,
+        parent_size: constants.parent_size_of(child),
         available_space: Size {
             width: if constants.is_row {
                 constants.container_size.width.into()
@@ -644,7 +645,7 @@ fn measure_stretched_table(
         axis: RequestedAxis::Vertical,
         known_dimensions: known_dimensions.map(Some),
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.node_inner_size,
+        parent_size: constants.parent_size_of(child),
         available_space: known_dimensions.map(AvailableSpace::Definite),
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: true,

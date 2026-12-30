@@ -81,8 +81,8 @@ impl GridItem {
             None
         });
         // Reapply aspect ratio after stretch and absolute position width adjustments
-        let Size { width, height } =
-            Size { width, height: inherent_size.height }.maybe_apply_aspect_ratio(aspect_ratio);
+        let Size { width, height } = Size { width, height: inherent_size.height }
+            .maybe_apply_box_sizing_aspect_ratio(aspect_ratio, box_sizing_adjustment);
 
         let height = height.or_else(|| {
             // A height that is a sizing keyword is not auto, so it does not stretch. The stretch
@@ -109,7 +109,8 @@ impl GridItem {
             None
         });
         // Reapply aspect ratio after stretch and absolute position height adjustments
-        let Size { width, height } = Size { width, height }.maybe_apply_aspect_ratio(aspect_ratio);
+        let Size { width, height } =
+            Size { width, height }.maybe_apply_box_sizing_aspect_ratio(aspect_ratio, box_sizing_adjustment);
 
         // RINCH (rinch #1275): a `min-width`/`max-width` sizing keyword clamps the width the item
         // is measured at, so that its contribution in the other axis is at that width

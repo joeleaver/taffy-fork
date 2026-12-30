@@ -11,8 +11,8 @@
 //!   baseline-aligned cells' lowest baseline plus the deepest extent of one
 //!   of span 1 below its own baseline.
 //! - **#3970.** A table beside a 50px box in a `baseline` row is placed by its first row's
-//!   baseline (Chrome 159): the one its cells are aligned on, or else its bottom, or its top if it
-//!   has no cell.
+//!   baseline (Chrome 159): the one its cells are aligned on, or else the bottom of its cells'
+//!   content, or its top if it has no cell.
 #![cfg(all(feature = "block_layout", feature = "grid", feature = "flexbox"))]
 
 use taffy::prelude::*;
@@ -264,6 +264,14 @@ fn a_table_is_aligned_by_its_first_rows_baseline() {
     let below = |tree: &mut TaffyTree<Leaf>| vec![plain(tree, 1, 20.0), plain(tree, 3, 30.0)];
     assert_eq!(top(vec![CAPTION, BODY, BODY], vec![], &below), 30.0);
     assert_eq!(top(vec![CAPTION, BODY, BODY], vec![auto(), length(15.0), auto()], &below), 30.0, "15px tall");
+    // A padded cell of 30: the bottom of its content is 8 above the row's
+    let padded = |tree: &mut TaffyTree<Leaf>| {
+        let cell = baseline_cell(tree, 1, 1, Leaf { h: 14.0, baseline: None, top: 0.0 }, (8.0, 8.0), None);
+        let style = Style { table_row_baseline: false, ..tree.style(cell).unwrap().clone() };
+        tree.set_style(cell, style).unwrap();
+        vec![cell]
+    };
+    assert_eq!(top(vec![BODY], vec![], &padded), 28.0);
     // The same caption over that row of 30
     assert_eq!(top(vec![CAPTION, BODY], vec![], &|tree| vec![plain(tree, 1, 20.0), plain(tree, 2, 30.0)]), 0.0);
 }

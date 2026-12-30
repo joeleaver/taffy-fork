@@ -136,6 +136,7 @@ pub(super) fn compute_constants(
         known_main_size_is_definite,
         has_definite_main_size,
         has_definite_cross_size,
+        row_height_is_from_content: dir.is_row() && !has_definite_cross_size,
         cross_axis_available_space_is_definite,
         container_size,
         inner_container_size,
@@ -156,16 +157,11 @@ pub(super) fn generate_anonymous_flex_items(
     // Percentage sizes of items resolve against the container's inner size, but only if that size
     // is definite. A known main size which is derived from the container's own content is treated
     // as indefinite here.
-    let mut percent_resolution_size = if constants.known_main_size_is_definite {
-        constants.node_inner_size
+    let percent_resolution_size = if constants.known_main_size_is_definite {
+        constants.item_parent_size()
     } else {
-        constants.node_inner_size.with_main(constants.dir, None)
+        constants.item_parent_size().with_main(constants.dir, None)
     };
-    // RINCH (rinch #3998): so is a row's known height: an `auto` height, absolutely positioned row
-    // is laid out at the height it measured, against which its items' percentages stay `auto`.
-    if constants.is_row && !constants.has_definite_cross_size {
-        percent_resolution_size.height = None;
-    }
 
     tree.child_ids(node)
         .enumerate()

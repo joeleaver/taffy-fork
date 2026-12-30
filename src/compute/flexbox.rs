@@ -336,6 +336,9 @@ struct AlgoConstants {
     has_definite_main_size: bool,
     /// Whether the node has a known cross size which is definite
     has_definite_cross_size: bool,
+    /// RINCH (rinch #3998): whether this is a row whose height is known but not definite
+    /// ([`Self::item_parent_size`])
+    row_height_is_from_content: bool,
     /// Whether the cross-axis space that non-stretched items are fit-content sized into is
     /// definite (either the node's cross size is definite, or the cross-axis available space is).
     /// A size resolved by fit-content sizing against definite available space is itself definite
@@ -349,6 +352,30 @@ struct AlgoConstants {
 }
 
 impl AlgoConstants {
+    /// RINCH (rinch #3998): the size the items' percentages resolve against. A row's height that is known
+    /// but not definite is no part of it: an `auto` height, absolutely positioned row is laid out at the
+    /// height it measured, and its items must be asked the same then as while it was measured.
+    #[inline]
+    fn item_parent_size(&self) -> Size<Option<f32>> {
+        if self.row_height_is_from_content {
+            Size { height: None, ..self.node_inner_size }
+        } else {
+            self.node_inner_size
+        }
+    }
+
+    /// The parent size `child` is measured and laid out with: [`Self::item_parent_size`], but a table reads
+    /// its `min-height: stretch` from this, which is of the height the row has, definite or not (Chrome 159:
+    /// 60 in an absolutely positioned row of `min-height: 60px`).
+    #[inline]
+    fn parent_size_of(&self, child: &FlexItem) -> Size<Option<f32>> {
+        if child.resolves_own_height {
+            self.node_inner_size
+        } else {
+            self.item_parent_size()
+        }
+    }
+
     /// When a multi-line container requests a minimum number of lines (`flex-line-count`),
     /// definite cross-axis available space for measuring items is divided between the requested
     /// number of lines (after subtracting the cross-axis gaps between them).

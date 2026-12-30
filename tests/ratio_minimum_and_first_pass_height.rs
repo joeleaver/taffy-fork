@@ -2,9 +2,10 @@
 //! (rinch #3998), and a `min-height: stretch` in a row without a height (rinch #3970).
 //!
 //! Every number is Chrome 159's for the same boxes.
-#![cfg(all(feature = "block_layout", feature = "flexbox", feature = "grid"))]
+#![cfg(all(feature = "block_layout", feature = "flexbox", feature = "float_layout", feature = "grid"))]
 
 use taffy::prelude::*;
+use taffy::style::Float;
 
 fn px(width: f32, height: f32) -> Size<Dimension> {
     Size { width: length(width), height: length(height) }
@@ -80,6 +81,63 @@ fn a_grid_keeps_the_height_its_columns_were_sized_again_for() {
     assert_eq!(size(grid), Size { width: 420.0, height: 120.0 });
     assert_eq!(size(card), Size { width: 285.0, height: 120.0 });
     assert_eq!(size(ratio), Size { width: 240.0, height: 120.0 });
+}
+
+/// An absolute `auto 1fr` panel of three rows, each a stretched `aspect-ratio: 1` box beside two 30x20
+/// words: it is as wide as the boxes need too, so no word wraps and every row stays 20 tall.
+#[test]
+fn a_shrink_to_fit_grid_is_as_wide_as_its_rows_make_its_ratio_items() {
+    for (position, float) in [(Position::Absolute, Float::None), (Position::Relative, Float::Left)] {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let mut cells = vec![];
+        for _ in 0..3 {
+            cells.push(tree.new_leaf(Style { aspect_ratio: Some(1.0), ..Default::default() }).unwrap());
+            let word = Style { size: px(30.0, 20.0), flex_shrink: 0.0, ..Default::default() };
+            let words = [tree.new_leaf(word.clone()).unwrap(), tree.new_leaf(word).unwrap()];
+            let text = Style { display: Display::Flex, flex_wrap: FlexWrap::Wrap, ..Default::default() };
+            cells.push(tree.new_with_children(text, &words).unwrap());
+        }
+        let panel = Style {
+            display: Display::Grid,
+            position,
+            float,
+            grid_template_columns: vec![auto(), fr(1.0)],
+            gap: length(4.0),
+            padding: length(6.0),
+            ..Default::default()
+        };
+        let panel = tree.new_with_children(panel, &cells).unwrap();
+        let block = Style { display: Display::Block, size: px(500.0, 400.0), ..Default::default() };
+        let root = tree.new_with_children(block, &[panel]).unwrap();
+        tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(tree.layout(panel).unwrap().size, Size { width: 96.0, height: 80.0 });
+        let tops: Vec<_> = cells.iter().step_by(2).map(|&cell| tree.layout(cell).unwrap().location.y).collect();
+        assert_eq!(tops, [6.0, 30.0, 54.0]);
+        assert_eq!(tree.layout(cells[0]).unwrap().size, Size { width: 20.0, height: 20.0 });
+    }
+}
+
+/// A row around a thumbnail that does not shrink counts it at its `max-width`, not at the 89 its min
+/// height gives it.
+#[test]
+fn a_rigid_thumbnail_counts_its_max_width() {
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let thumbnail = Style {
+        aspect_ratio: Some(16.0 / 9.0),
+        min_size: Size { width: auto(), height: length(50.0) },
+        max_size: Size { width: length(60.0), height: auto() },
+        flex_shrink: 0.0,
+        ..Default::default()
+    };
+    let thumbnail = tree.new_leaf(thumbnail).unwrap();
+    let text = tree.new_leaf(Style { size: px(200.0, 24.0), ..Default::default() }).unwrap();
+    let row = tree.new_with_children(Style { display: Display::Flex, ..Default::default() }, &[thumbnail, text]);
+    let row = row.unwrap();
+    let outer = Style { display: Display::Flex, size: px(300.0, 70.0), ..Default::default() };
+    let outer = tree.new_with_children(outer, &[row]).unwrap();
+    tree.compute_layout(outer, Size::MAX_CONTENT).unwrap();
+    assert_eq!(tree.layout(thumbnail).unwrap().size.width, 60.0);
+    assert_eq!(tree.layout(row).unwrap().size.width, 260.0);
 }
 
 /// In a row without a height, `min-height: stretch` is the line's height less the margins.
