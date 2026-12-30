@@ -117,6 +117,26 @@ fn a_shrink_to_fit_grid_is_as_wide_as_its_rows_make_its_ratio_items() {
     }
 }
 
+/// A stretched ratio item with a `min-height` asks its `1fr` column for the width its row's height gives
+/// it: 200 in the 100px row beside it, not the 80 of its min height, which would leave it 150.
+#[test]
+fn a_min_height_does_not_replace_a_ratio_items_automatic_min_width() {
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let min_size = Size { width: auto(), height: length(40.0) };
+    let ratio = tree.new_leaf(Style { aspect_ratio: Some(2.0), min_size, ..Default::default() }).unwrap();
+    let beside = tree.new_leaf(Style { size: px(50.0, 100.0), ..Default::default() }).unwrap();
+    let grid = Style {
+        display: Display::Grid,
+        size: Size { width: length(300.0), height: auto() },
+        grid_template_columns: vec![fr(1.0), fr(1.0)],
+        ..Default::default()
+    };
+    let grid = tree.new_with_children(grid, &[ratio, beside]).unwrap();
+    tree.compute_layout(grid, Size::MAX_CONTENT).unwrap();
+    assert_eq!(tree.layout(ratio).unwrap().size, Size { width: 200.0, height: 100.0 });
+    assert_eq!(tree.layout(beside).unwrap().location.x, 200.0);
+}
+
 /// A row around a thumbnail that does not shrink counts it at its `max-width`, not at the 89 its min
 /// height gives it.
 #[test]

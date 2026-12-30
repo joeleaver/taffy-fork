@@ -521,12 +521,9 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
-        let min_size = self
-            .min_size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(self.aspect_ratio)
-            .maybe_add(box_sizing_adjustment)
-            .get(axis);
+        let own_min_size = self.min_size.maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis));
+        let min_size =
+            own_min_size.maybe_apply_aspect_ratio(self.aspect_ratio).maybe_add(box_sizing_adjustment).get(axis);
         // RINCH (rinch #3824): a definite preferred size is clamped by the item's min and max
         // sizes, as its min-content contribution is (css-grid-1 §6.6): a `height: 100px;
         // max-height: 40px` item in an `auto` row is 40 tall, and so is the row (Chrome 159).
@@ -543,7 +540,10 @@ impl GridItem {
             .maybe_add(box_sizing_adjustment)
             .get(axis)
             .map(|size| size.maybe_min(max_size).maybe_max(min_size))
-            .or(min_size)
+            // RINCH (rinch #3998): a minimum that comes from the other axis through the ratio does not
+            // replace the automatic one: an `aspect-ratio: 2; min-height: 50px` box stretched in a 200px
+            // row asks for 400 of its `1fr` column, not 100 (Chrome 159). It holds the content below.
+            .or(min_size.filter(|_| own_min_size.get(axis).is_some()))
             .or_else(|| {
                 // RINCH (rinch #1275): a `min-width` sizing keyword is the item's used minimum
                 // width, which grows the flexible tracks it spans as a length would. A
@@ -602,7 +602,7 @@ impl GridItem {
         if use_content_based_minimum {
             None
         } else {
-            Some(padding_border)
+            Some(padding_border).maybe_max(min_size)
         }
     }
 
