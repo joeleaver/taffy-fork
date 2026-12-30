@@ -21,6 +21,19 @@ use crate::Contain;
 use crate::{AbsoluteAxis, BoxSizing, Dimension, Direction, LayoutGridContainer};
 use min_max_keywords::{resolve_height_keywords, resolve_width_keywords};
 
+/// Where [`align_and_position_item`] put an item
+pub(super) struct PlacedItem {
+    /// What the item adds to the container's scrollable overflow
+    #[cfg(feature = "content_size")]
+    pub(super) overflow: Rect<f32>,
+    /// The top of its border box
+    pub(super) y: f32,
+    /// The height of its border box
+    pub(super) height: f32,
+    /// RINCH (rinch #3970): its first baseline from its top, if it has one
+    pub(super) first_baseline: Option<f32>,
+}
+
 /// Align and size a grid item into it's final position
 #[allow(clippy::too_many_arguments)]
 pub(super) fn align_and_position_item(
@@ -34,7 +47,7 @@ pub(super) fn align_and_position_item(
     container_border_box_width: f32,
     container_border: Rect<f32>,
     #[cfg(feature = "content_size")] container_is_scroll_container: bool,
-) -> (Rect<f32>, f32, f32) {
+) -> PlacedItem {
     // RINCH (#3177): this lays the item out, so it is on the recursion path: what is found from
     // the item's style before is in [`resolve_grid_item`], and its placement after in
     // [`place_grid_item`], and each measurement of the item is in its own function.
@@ -534,7 +547,7 @@ fn place_grid_item(
     container_border_box_width: f32,
     container_border: Rect<f32>,
     #[cfg(feature = "content_size")] container_is_scroll_container: bool,
-) -> (Rect<f32>, f32, f32) {
+) -> PlacedItem {
     let GridItemSizing {
         overflow,
         #[cfg(feature = "content_size")]
@@ -613,10 +626,13 @@ fn place_grid_item(
             container_is_scroll_container,
         )
     };
-    #[cfg(not(feature = "content_size"))]
-    let contribution = Rect::ZERO;
-
-    (contribution, y, height)
+    PlacedItem {
+        #[cfg(feature = "content_size")]
+        overflow: contribution,
+        y,
+        height,
+        first_baseline: layout_output.baselines.first,
+    }
 }
 
 /// Measure a grid item in both axes (its own function, so that the tree's measuring code is on

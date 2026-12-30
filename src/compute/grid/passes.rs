@@ -172,10 +172,15 @@ pub(super) fn size_rows_at_final_height<Tree: LayoutGridContainer>(
         return;
     }
 
-    grid.inner_node_size.height = Some(container.content_box.height);
-    grid.available_grid_space.height = AvailableSpace::Definite(container.content_box.height);
+    set_definite_height(grid, container);
     clear_height_contributions(grid);
     size_rows(tree, grid, table_height);
+}
+
+/// Have the grid's tracks sized against the height the container has by now
+fn set_definite_height<S: CheapCloneStr>(grid: &mut Grid<S>, container: &ContainerSize) {
+    grid.inner_node_size.height = Some(container.content_box.height);
+    grid.available_grid_space.height = AvailableSpace::Definite(container.content_box.height);
 }
 
 /// Forget what the items were found to contribute to the rows
@@ -208,6 +213,7 @@ pub(super) fn rerun_track_sizing<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     grid: &mut Grid<Tree::CustomIdent>,
     inputs: &LayoutInput,
+    container: &ContainerSize,
     table_height: &TableHeight,
 ) -> Reruns {
     // Column sizing must be re-run (once) if:
@@ -216,6 +222,7 @@ pub(super) fn rerun_track_sizing<Tree: LayoutGridContainer>(
     // TODO: Only rerun sizing for tracks that actually require it rather than for all tracks if any need it.
     let mut rerun_column_sizing;
     let mut intrinsic_column_contribution_changed = false;
+    let mut has_definite_height = false;
 
     let has_percentage_column = grid.columns.iter().any(|track| track.uses_percentage());
     let has_percentage_row = grid.rows.iter().any(|track| track.uses_percentage());
@@ -225,6 +232,18 @@ pub(super) fn rerun_track_sizing<Tree: LayoutGridContainer>(
     if !rerun_column_sizing {
         intrinsic_column_contribution_changed = column_contribution_changed(tree, grid);
         rerun_column_sizing = intrinsic_column_contribution_changed;
+        // RINCH (rinch #3998): where the width that changed depends on the rows' height, Chrome 159
+        // sizes all tracks again at the height the grid has by now, and the grid keeps it: a
+        // `1fr` column of a stretched `aspect-ratio: 2` box beside text that wrapped to 120px grows
+        // to the 240 that height gives the box, and the row stays 120 though the text fits in 50.
+        if intrinsic_column_contribution_changed
+            && grid.table_rows.is_none()
+            && grid.inner_node_size.height.is_none()
+            && any_item_width_depends_on_row(tree, grid)
+        {
+            set_definite_height(grid, container);
+            has_definite_height = true;
+        }
     } else {
         // Clear intrinsic width caches
         grid.items.iter_mut().for_each(|item| {
@@ -239,7 +258,7 @@ pub(super) fn rerun_track_sizing<Tree: LayoutGridContainer>(
 
     if rerun_column_sizing {
         intrinsic_row_contribution_changed =
-            rerun_column_and_row_sizing(tree, grid, inputs, table_height, has_percentage_row);
+            rerun_column_and_row_sizing(tree, grid, inputs, table_height, has_percentage_row, has_definite_height);
     }
 
     Reruns {
@@ -311,7 +330,8 @@ fn row_contribution_changed<Tree: LayoutGridContainer>(tree: &mut Tree, grid: &m
 }
 
 /// Re-run the column sizing, then the row sizing if it must be re-run too; returns whether an
-/// item's min-content contribution height changed
+/// item's min-content contribution height changed. `has_definite_height`: the grid's height was
+/// just set, so its rows are sized again in it whatever changed, and it does not follow them.
 #[inline(never)]
 fn rerun_column_and_row_sizing<Tree: LayoutGridContainer>(
     tree: &mut Tree,
@@ -319,6 +339,7 @@ fn rerun_column_and_row_sizing<Tree: LayoutGridContainer>(
     inputs: &LayoutInput,
     table_height: &TableHeight,
     has_percentage_row: bool,
+    has_definite_height: bool,
 ) -> bool {
     // RINCH: the width a table's percentage columns resolve against is known now (#2333).
     if grid.proportional_column_sizing && !grid.percent_columns_rescaled {
@@ -353,7 +374,8 @@ fn rerun_column_and_row_sizing<Tree: LayoutGridContainer>(
     let mut intrinsic_row_contribution_changed = false;
 
     let parent_height_indefinite = !inputs.available_space.height.is_definite();
-    rerun_row_sizing = grid.table_rows.is_some() && parent_height_indefinite && has_percentage_row;
+    rerun_row_sizing =
+        has_definite_height || (grid.table_rows.is_some() && parent_height_indefinite && has_percentage_row);
 
     if !rerun_row_sizing {
         intrinsic_row_contribution_changed = row_contribution_changed(tree, grid);

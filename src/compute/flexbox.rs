@@ -177,6 +177,22 @@ impl FlexItem {
         Some(if dir.is_row() { main / ratio } else { main * ratio } + self.box_sizing_adjustment.cross(dir))
     }
 
+    /// RINCH (rinch #3998): `content`, a main size found from the item's content, as the item's min
+    /// and max cross sizes hold it through its aspect ratio (css-sizing-4 §5.1). It is a part of the
+    /// content's size, whatever min or max main size the item has: in a 300px row beside 290px, an
+    /// empty `aspect-ratio: 16/9; min-height: 50px; min-width: 0` item shrinks from 89 to 70
+    /// (Chrome 159).
+    #[inline]
+    fn hold_content_through_ratio(&self, dir: FlexDirection, content: f32) -> f32 {
+        // Nearly every item has no ratio
+        if self.aspect_ratio.is_none() {
+            return content;
+        }
+        let through_ratio =
+            |limit: Size<Option<f32>>| limit.cross(dir).and_then(|cross| self.main_through_ratio(dir, cross));
+        content.maybe_min(through_ratio(self.max_size)).maybe_max(through_ratio(self.min_size))
+    }
+
     /// RINCH (rinch #3944): the item's min and max main size as they hold its contribution to its
     /// container's main size. In a row those of its height count through its aspect ratio
     /// (css-sizing-4 §5.1): Chrome 159 makes an absolute row of an empty

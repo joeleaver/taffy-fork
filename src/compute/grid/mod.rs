@@ -72,7 +72,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // 7. Resolve percentage track base sizes
     container_size::resolve_percentage_track_base_sizes(tree, grid, &container);
 
-    let reruns = passes::rerun_track_sizing(tree, grid, &inputs, &table_height);
+    let reruns = passes::rerun_track_sizing(tree, grid, &inputs, &container, &table_height);
     container_size::update_container_size(grid, &mut container, &reruns);
     passes::size_rows_at_final_height(tree, grid, &container, &table_height);
 

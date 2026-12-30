@@ -107,7 +107,9 @@ pub(super) fn determine_flex_base_size(
             FlexBasis::Resolved(flex_basis) => flex_basis,
             FlexBasis::Measure(child_available_space) => {
                 debug_log!("COMPUTE CHILD BASE SIZE:");
-                measure_main_size(tree, child, inputs.known_dimensions, &inputs, child_available_space, dir)
+                let content =
+                    measure_main_size(tree, child, inputs.known_dimensions, &inputs, child_available_space, dir);
+                child.hold_content_through_ratio(dir, content)
             }
         };
 
@@ -624,11 +626,14 @@ fn automatic_minimum_main_size(
     let definite_cross = inputs.known_dimensions.cross(dir).filter(|_| inputs.cross_size_is_definite);
     let min_content_main_size =
         min_content_main_size.maybe_max(definite_cross.and_then(|cross| child.main_through_ratio(dir, cross)));
+    // RINCH (rinch #3998): the content size suggestion is held by the min and max cross sizes
+    // through the ratio, then by the item's own max main size
+    let min_content_main_size = child.hold_content_through_ratio(dir, min_content_main_size);
 
     // 4.5. Automatic Minimum Size of Flex Items
     // https://www.w3.org/TR/css-flexbox-1/#min-size-auto
     let clamped_min_content_size =
-        min_content_main_size.maybe_min(child.size.main(dir)).maybe_min(inputs.transferred_max_size.main(dir));
+        min_content_main_size.maybe_min(child.size.main(dir)).maybe_min(child.max_size.main(dir));
     clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
 }
 

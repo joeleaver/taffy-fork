@@ -1,4 +1,4 @@
-//! Two `Style::table_rows` cases (rinch #2596 and #2598). The numbers are
+//! Three `Style::table_rows` cases (rinch #2596, #2598 and #3970). The numbers are
 //! Chrome 156's for the same tables (`border-spacing: 0`, `padding: 0` but
 //! where a case says), unrounded.
 //!
@@ -10,6 +10,9 @@
 //! - **#2598.** `Style::table_row_baseline`: a row is at least as tall as its
 //!   baseline-aligned cells' lowest baseline plus the deepest extent of one
 //!   of span 1 below its own baseline.
+//! - **#3970.** A table beside a 50px box in a `baseline` row is placed by its first row's
+//!   baseline (Chrome 159): the one its cells are aligned on, or else its bottom, or its top if it
+//!   has no cell.
 #![cfg(all(feature = "block_layout", feature = "grid", feature = "flexbox"))]
 
 use taffy::prelude::*;
@@ -129,15 +132,22 @@ fn baseline_rows(tree: &mut TaffyTree<Leaf>, rows: usize, cells: &[NodeId]) -> V
             cells,
         )
         .unwrap();
-    tree.compute_layout_with_measure(t, Size::MAX_CONTENT, |inputs, _, leaf, style| {
-        let Some(leaf) = leaf else { return taffy::LayoutOutput::HIDDEN };
+    lay_out(tree, t);
+    cells.iter().map(|&c| tree.unrounded_layout(c).size.height).collect()
+}
+
+/// Lay out `root`, whose leaves with a [`Leaf`] measure as it says.
+fn lay_out(tree: &mut TaffyTree<Leaf>, root: NodeId) {
+    tree.compute_layout_with_measure(root, Size::MAX_CONTENT, |inputs, _, leaf, style| {
+        let Some(leaf) = leaf else {
+            return taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size::ZERO);
+        };
         let (h, baseline, top) = (leaf.h, leaf.baseline, leaf.top);
         let mut out = taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size { width: 10.0, height: h });
         out.baselines.first = baseline.map(|b| top + b);
         out
     })
     .unwrap();
-    cells.iter().map(|&c| tree.unrounded_layout(c).size.height).collect()
 }
 
 #[test]
@@ -209,4 +219,51 @@ fn a_relayout_of_an_unchanged_baseline_table_measures_nothing() {
     layout(&mut tree, 790.0, &mut calls);
     assert_eq!(calls, 0, "a relayout that changes nothing measures nothing");
     assert_eq!(tree.unrounded_layout(a).size.height, 70.0);
+}
+
+#[test]
+fn a_table_is_aligned_by_its_first_rows_baseline() {
+    let top = |rows: Vec<TableRow>,
+               heights: Vec<GridTemplateComponent<String>>,
+               cells: &dyn Fn(&mut TaffyTree<Leaf>) -> Vec<NodeId>| {
+        let mut tree = TaffyTree::new();
+        let cells = cells(&mut tree);
+        let table_rows = Some(TableRows { rows, sized: true, ..Default::default() });
+        let table = Style {
+            display: Display::Grid,
+            grid_auto_flow: GridAutoFlow::Column,
+            grid_template_columns: vec![auto(), auto()],
+            grid_template_rows: heights,
+            table_rows,
+            ..Default::default()
+        };
+        let table = tree.new_with_children(table, &cells).unwrap();
+        let size = Size { width: length(20.0), height: length(50.0) };
+        let beside = tree.new_leaf(Style { size, ..Default::default() }).unwrap();
+        let align_items = Some(AlignItems::BASELINE);
+        let row = Style { display: Display::Flex, align_items, ..Default::default() };
+        let row = tree.new_with_children(row, &[beside, table]).unwrap();
+        lay_out(&mut tree, row);
+        tree.unrounded_layout(table).location.y
+    };
+    let leaf = |h| Leaf { h, baseline: Some(h), top: 0.0 };
+    // 30px over 9 of padding, and 12px under 6: the line is 30 down, the row 39 tall
+    let aligned = |tree: &mut TaffyTree<Leaf>| {
+        vec![
+            baseline_cell(tree, 1, 1, leaf(30.0), (0.0, 9.0), None),
+            baseline_cell(tree, 1, 1, leaf(12.0), (6.0, 0.0), None),
+        ]
+    };
+    assert_eq!(top(vec![BODY], vec![], &aligned), 20.0);
+    // A 20px caption over a row without a cell, over a row of 30
+    let plain = |tree: &mut TaffyTree<Leaf>, row: i16, h: f32| {
+        let size = Size { width: length(10.0), height: length(h) };
+        let grid_row = Line { start: line(row), end: span(1) };
+        tree.new_leaf(Style { size, grid_row, ..Default::default() }).unwrap()
+    };
+    let below = |tree: &mut TaffyTree<Leaf>| vec![plain(tree, 1, 20.0), plain(tree, 3, 30.0)];
+    assert_eq!(top(vec![CAPTION, BODY, BODY], vec![], &below), 30.0);
+    assert_eq!(top(vec![CAPTION, BODY, BODY], vec![auto(), length(15.0), auto()], &below), 30.0, "15px tall");
+    // The same caption over that row of 30
+    assert_eq!(top(vec![CAPTION, BODY], vec![], &|tree| vec![plain(tree, 1, 20.0), plain(tree, 2, 30.0)]), 0.0);
 }

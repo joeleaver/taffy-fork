@@ -600,11 +600,31 @@ pub(super) fn determine_used_cross_size(
                 },
             );
 
+            if child.min_max_keywords && constants.is_row && constants.node_inner_size.height.is_none() {
+                floor_by_stretched_line(tree, child, line_cross_size);
+            }
+
             child.outer_target_size.set_cross(
                 constants.dir,
                 child.target_size.cross(constants.dir) + child.margin.cross_axis_sum(constants.dir),
             );
         }
+    }
+}
+
+/// RINCH (rinch #3970): in a row with no height of its own a `min-height: stretch` has nothing to
+/// resolve against until its line has a height. It is then the line's, less the item's margins,
+/// whatever the item's `height`, `max-height` and alignment (Chrome 159). The line does not grow for it.
+#[inline(never)]
+fn floor_by_stretched_line(tree: &impl LayoutFlexboxContainer, child: &mut FlexItem, line_cross_size: f32) {
+    if !tree.get_flexbox_child_style(child.node).min_size().height.is_stretch() {
+        return;
+    }
+    let stretched = line_cross_size - child.margin.vertical_axis_sum();
+    if child.target_size.height < stretched {
+        child.target_size.height = stretched;
+        // A table takes it as its wrapper's height, captions included
+        child.cross_is_outer = true;
     }
 }
 
