@@ -282,7 +282,9 @@ pub(super) fn inner_setup(
     // (`ratio_height_is_content_floor`) is not adopted here; it is applied below, once the
     // content height is known.
     let ratio_height_is_content_floor = style.ratio_height_is_content_floor();
-    let known_dimensions = {
+    let known_dimensions = if aspect_ratio.is_none() {
+        known_dimensions
+    } else {
         // RINCH (rinch #3944): the ratio is of the `box-sizing` box, and a known size is the
         // border box's
         let derived = known_dimensions

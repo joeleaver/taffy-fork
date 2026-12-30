@@ -181,6 +181,7 @@ impl FlexItem {
     /// container's main size. In a row those of its height count through its aspect ratio
     /// (css-sizing-4 §5.1): Chrome 159 makes an absolute row of an empty
     /// `aspect-ratio: 16/9; min-height: 50px` item 89 wide.
+    #[inline]
     fn main_limits(&self, dir: FlexDirection) -> (Option<f32>, Option<f32>) {
         if !dir.is_row() || self.aspect_ratio.is_none() {
             return (self.min_size.main(dir), self.max_size.main(dir));
@@ -194,7 +195,17 @@ impl FlexItem {
     /// (see [`Size::maybe_transfer_aspect_ratio`]). The ratio is of the `box-sizing` box
     /// ([`Self::main_through_ratio`]), and a transferred minimum is no more than the axis's own
     /// maximum: an `aspect-ratio: 16/9; min-height: 50px; max-width: 60px` item is 60 wide.
+    #[inline]
     fn limits_through_ratio(&self) -> (Size<Option<f32>>, Size<Option<f32>>) {
+        // Nearly every item has no ratio, and is asked this several times
+        if self.aspect_ratio.is_none() {
+            return (self.min_size, self.max_size);
+        }
+        self.limits_with_ratio()
+    }
+
+    /// [`Self::limits_through_ratio`] of an item that has an aspect ratio
+    fn limits_with_ratio(&self) -> (Size<Option<f32>>, Size<Option<f32>>) {
         let transfer = |limit: Size<Option<f32>>| {
             let inner = Size {
                 width: limit.width.map(|width| f32_max(width - self.box_sizing_adjustment.width, 0.0)),

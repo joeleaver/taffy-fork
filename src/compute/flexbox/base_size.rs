@@ -286,6 +286,7 @@ pub(super) fn is_column_table(dir: FlexDirection, child: &FlexItem) -> bool {
 /// fill: an item with an aspect ratio took its width from that room, and so nothing in an absolute
 /// row in a block that is empty but for it. An item sized by a content keyword is not stretched
 /// (css-flexbox-1 §9.4 step 11 stretches an `auto` cross size).
+#[inline]
 pub(super) fn stretched_cross_size(
     constants: &AlgoConstants,
     cross_axis_available_space: AvailableSpace,
@@ -301,12 +302,13 @@ pub(super) fn stretched_cross_size(
 /// RINCH (rinch #3944): the space an item of a column whose `width` is a content keyword is measured
 /// in, for it is as tall as at that width: a `width: max-content` grid of 430px content in a 400px
 /// column has the rows it has at 430px. `cross_axis_available_space` is its room.
+#[inline]
 pub(super) fn content_cross_space(
     constants: &AlgoConstants,
     cross_axis_available_space: AvailableSpace,
     child: &FlexItem,
 ) -> Option<AvailableSpace> {
-    if constants.is_row {
+    if constants.is_row || !child.size_style.width.is_sizing_keyword() {
         return None;
     }
     let room = cross_axis_available_space.into_option();
