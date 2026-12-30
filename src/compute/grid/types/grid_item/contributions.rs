@@ -486,7 +486,13 @@ impl GridItem {
         if size.into_raw().is_min_content() || size.into_raw().is_max_content() {
             return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
         }
-        if let Some(contribution) = self.minimum_contribution_without_content(tree, axis, axis_tracks, grid_area_size) {
+        if let Some(contribution) = self.minimum_contribution_without_content(
+            tree,
+            axis,
+            axis_tracks,
+            grid_area_size,
+            inner_node_size.get(axis),
+        ) {
             return contribution;
         }
         let minimum_contribution = self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
@@ -502,6 +508,7 @@ impl GridItem {
         axis: AbstractAxis,
         axis_tracks: &[GridTrack],
         grid_area_size: Size<Option<f32>>,
+        axis_inner_size: Option<f32>,
     ) -> Option<f32> {
         // RINCH: a compressible replaced item's preferred length is not its minimum contribution:
         // its min-content contribution is (rinch #2431).
@@ -539,11 +546,8 @@ impl GridItem {
             .or_else(|| {
                 // RINCH (rinch #1275): a `min-width` sizing keyword is the item's used minimum
                 // width, which grows the flexible tracks it spans as a length would. A
-                // `min-height` one is not, in Chrome 159: it holds the item's own box (its
-                // min-content contribution, and its final height) but the minimum contribution
-                // is the automatic one, so a `min-height: min-content` item spanning `1fr` rows
-                // of a definite grid overflows its area where `min-height: 120px` grows the rows.
-                // In both axes a `stretch` is no minimum while the tracks are sized.
+                // `min-height` one is not (see below). In both axes a `stretch` is no minimum
+                // while the tracks are sized.
                 if axis != AbstractAxis::Inline || !self.min_size.width.is_sizing_keyword() {
                     return None;
                 }
@@ -554,8 +558,14 @@ impl GridItem {
                 // is not `auto`: it is zero while the tracks are sized, and the item's padding and
                 // border are left (css-sizing-3 §5.2.1). Taken as `auto`, a `min-height: 100%` item
                 // grew a `1fr` row to its content, past a 300px grid, where Chrome 159 does not.
+                //
+                // RINCH (rinch #3944): so is a `min-height` sizing keyword in Chrome 159. It holds the
+                // item's own box (its min-content contribution, and its final height), but in a 50px
+                // grid a `min-height: min-content` item of 100px content leaves its `auto` row 50 tall,
+                // where `min-height: auto` makes it 100. A `min-width` one was found above.
                 let min_size = self.min_size.get(axis);
-                (min_size.into_raw().uses_percentage() || min_size.is_stretch()).then(|| padding_border_size.get(axis))
+                (min_size.into_raw().uses_percentage() || min_size.is_sizing_keyword())
+                    .then(|| padding_border_size.get(axis))
             })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
         if explicit.is_some() {
@@ -572,10 +582,11 @@ impl GridItem {
         // TODO: support overflow property
 
         // it spans at least one track in that axis whose min track sizing function is auto
-        let spans_auto_min_track = item_axis_tracks
-            .iter()
-            // TODO: should this be 'behaves as auto' rather than just literal auto?
-            .any(|track| track.min_track_sizing_function.is_auto());
+        // RINCH (rinch #3944): a percentage of a grid with no size yet behaves as `auto`
+        let spans_auto_min_track = item_axis_tracks.iter().any(|track| {
+            let min_track = track.min_track_sizing_function;
+            min_track.is_auto() || (min_track.uses_percentage() && axis_inner_size.is_none())
+        });
 
         // if it spans more than one track in that axis, none of those tracks are flexible
         let only_span_one_track = item_axis_tracks.len() == 1;

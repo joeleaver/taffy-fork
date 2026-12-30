@@ -175,6 +175,21 @@ impl FlexItem {
         Some(if dir.is_row() { main / ratio } else { main * ratio } + self.box_sizing_adjustment.cross(dir))
     }
 
+    /// RINCH (rinch #3944): whether the item is in a row and has a `width` that its flex base size
+    /// leaves out, by `flex-basis: content`. Its contribution to the row's own size is still its
+    /// outer min- or max-content contribution, which that `width` is (css-flexbox-1 §9.9.1 and
+    /// §9.9.3): Chrome 159 makes a floated row around a `flex: 0 1 content; width: 150px` item of
+    /// 480px content 150 wide, and one of `width: max-content` 480 at a min-content width. A
+    /// column's height is that of its flexed items instead.
+    fn basis_ignores_width(&self, dir: FlexDirection) -> bool {
+        self.basis_is_content
+            && dir.is_row()
+            && (self.size.width.is_some() || {
+                let width = self.size_style.width.into_raw();
+                width.is_min_content() || width.is_max_content()
+            })
+    }
+
     /// Returns true if the item is a <https://www.w3.org/TR/css-overflow-3/#scroll-container>
     fn is_scroll_container(&self) -> bool {
         self.overflow.x.is_scroll_container() | self.overflow.y.is_scroll_container()

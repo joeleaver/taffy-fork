@@ -191,3 +191,136 @@ fn a_flex_container_fills_its_containing_block() {
     assert_eq!(case(column(length(300.0), auto()), stretch()), (800.0, 300.0));
     assert_eq!(case(column(auto(), length(300.0)), stretch()), (800.0, 20.0));
 }
+
+/// A row sized to fit its content counts an item's `width` under `flex-basis: content` too: the
+/// width is its contribution (css-flexbox-1 §9.9.1), whatever its content and its basis.
+#[test]
+fn a_row_fits_the_width_of_an_item_with_a_content_basis() {
+    let case = |width: Dimension, flex_wrap, item: Style, content: f32| {
+        let row = Style {
+            display: Display::Flex,
+            flex_wrap,
+            justify_self: Some(AlignItems::START),
+            size: Size { width, height: auto() },
+            ..Default::default()
+        };
+        let size = Size { width: length(150.0), height: auto() };
+        let item = Style { display: Display::Block, flex_basis: Dimension::content(), size, ..item };
+        // A grid item aligned to its start is sized to fit its content.
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let content = tree
+            .new_leaf(Style { size: px(content, 20.0), min_size: px(content, 20.0), ..Default::default() })
+            .unwrap();
+        let item = tree.new_with_children(item, &[content]).unwrap();
+        let row = tree.new_with_children(row, &[item]).unwrap();
+        let grid = Style { display: Display::Grid, size: px(600.0, 100.0), ..Default::default() };
+        let root = tree.new_with_children(grid, &[row]).unwrap();
+        tree.compute_layout(root, Size { width: length(600.0), height: length(100.0) }).unwrap();
+        tree.layout(row).unwrap().size.width
+    };
+    let hidden = Point { x: Overflow::Hidden, y: Overflow::Hidden };
+    for width in [auto(), Dimension::min_content(), Dimension::max_content()] {
+        for wrap in [FlexWrap::NoWrap, FlexWrap::Wrap] {
+            for content in [480.0, 40.0] {
+                for flex_shrink in [0.0, 1.0] {
+                    let item = || Style { flex_shrink, ..Default::default() };
+                    let what = format!("{width:?} {wrap:?}, {content} of content, shrink {flex_shrink}");
+                    assert_eq!(case(width, wrap, item(), content), 150.0, "{what}");
+                    assert_eq!(
+                        case(width, wrap, Style { overflow: hidden, ..item() }, content),
+                        150.0,
+                        "hidden, {what}"
+                    );
+                    let max_size = Size { width: length(90.0), height: auto() };
+                    assert_eq!(case(width, wrap, Style { max_size, ..item() }, content), 90.0, "max, {what}");
+                }
+            }
+        }
+    }
+}
+
+/// The space of an item over two tracks (css-grid-1 §11.5.1): a track whose items are all empty has
+/// a limit of 0, and takes none while the other one has room.
+#[test]
+fn a_track_of_empty_items_has_a_limit_of_zero() {
+    // The sizes of two tracks: one item over both, and one in each of them.
+    let case = |rows: bool,
+                tracks: Vec<GridTemplateComponent<String>>,
+                spanning: (f32, Dimension),
+                first: Dimension| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let turned = |along, across| {
+            if rows {
+                Size { width: across, height: along }
+            } else {
+                Size { width: along, height: across }
+            }
+        };
+        let mut item = |content: f32, min: Dimension, along: Line<GridPlacement>, across| {
+            let content = tree
+                .new_leaf(Style { size: turned(length(content), length(10.0)), flex_shrink: 0.0, ..Default::default() })
+                .unwrap();
+            let (grid_row, grid_column) = if rows { (along, across) } else { (across, along) };
+            let min_size = turned(min, auto());
+            let style = Style { display: Display::Block, grid_row, grid_column, min_size, ..Default::default() };
+            tree.new_with_children(style, &[content]).unwrap()
+        };
+        let cell = |index| Line { start: line(index), end: line(index + 1) };
+        let children = [
+            item(spanning.0, spanning.1, Line { start: line(1), end: line(3) }, cell(1)),
+            item(220.0, first, cell(1), cell(2)),
+            item(0.0, auto(), cell(2), cell(2)),
+        ];
+        let (grid_template_rows, grid_template_columns) = if rows { (tracks, vec![]) } else { (vec![], tracks) };
+        let size = Size { width: length(600.0), height: auto() };
+        let grid =
+            Style { display: Display::Grid, size, grid_template_rows, grid_template_columns, ..Default::default() };
+        let grid =
+            Style { justify_content: Some(AlignContent::START), align_content: Some(AlignContent::START), ..grid };
+        let grid = tree.new_with_children(grid, &children).unwrap();
+        tree.compute_layout(grid, Size::MAX_CONTENT).unwrap();
+        [children[1], children[2]].map(|node| {
+            let size = tree.layout(node).unwrap().size;
+            if rows {
+                size.height
+            } else {
+                size.width
+            }
+        })
+    };
+    for rows in [true, false] {
+        for min in [zero(), length(60.0), auto()] {
+            let sizes = case(rows, vec![auto(), auto()], (100.0, auto()), min);
+            assert_eq!(sizes, [220.0, 0.0], "rows: {rows}, min: {min:?}");
+        }
+    }
+    // Space the first track has no room for is shared, up to the argument of a `fit-content()`
+    // track, which holds the item's growth and not its minimum.
+    let limited = || vec![fit_content(length(40.0)), auto()];
+    for rows in [true, false] {
+        assert_eq!(case(rows, vec![auto(), auto()], (300.0, auto()), zero()), [260.0, 40.0], "rows: {rows}");
+        assert_eq!(case(rows, limited(), (150.0, zero()), zero()), [40.0, 110.0], "rows: {rows}");
+        assert_eq!(case(rows, limited(), (100.0, auto()), zero()), [70.0, 30.0], "rows: {rows}");
+    }
+}
+
+/// A `min-height` sizing keyword is no minimum contribution: the row is as tall as the grid says.
+#[test]
+fn a_min_height_keyword_does_not_size_the_row() {
+    let row = |min: Dimension| {
+        let grid = Style { display: Display::Grid, size: px(100.0, 50.0), ..Default::default() };
+        let grid = Style { grid_template_rows: vec![auto()], align_content: Some(AlignContent::END), ..grid };
+        let item =
+            Style { display: Display::Block, min_size: Size { width: auto(), height: min }, ..Default::default() };
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let content = tree.new_leaf(Style { size: px(9.0, 100.0), ..Default::default() }).unwrap();
+        let item = tree.new_with_children(item, &[content]).unwrap();
+        let grid = tree.new_with_children(grid, &[item]).unwrap();
+        tree.compute_layout(grid, Size::MAX_CONTENT).unwrap();
+        let layout = tree.layout(item).unwrap();
+        (layout.location.y, layout.size.height)
+    };
+    // `align-content: end` starts a row of 50 at 0 and one of 100 at -50.
+    assert_eq!(row(auto()), (-50.0, 100.0));
+    assert_eq!(row(Dimension::min_content()), (0.0, 100.0));
+}

@@ -2,7 +2,7 @@
 use crate::{
     prelude::TaffyZero,
     style::{LengthPercentage, MaxTrackSizingFunction, MinTrackSizingFunction},
-    util::sys::f32_min,
+    util::sys::{f32_max, f32_min},
     CompactLength,
 };
 
@@ -54,6 +54,9 @@ pub(in super::super) struct GridTrack {
     pub base_size_planned_increase: f32,
     /// A temporary scratch value when "distributing space" to avoid clobbering the main variable
     pub growth_limit_planned_increase: f32,
+    /// RINCH (rinch #3944): whether the growth limit is to be raised to an item's contribution, by
+    /// `growth_limit_planned_increase`, which can be zero: an infinite growth limit is then finite
+    pub growth_limit_is_planned: bool,
     /// A temporary scratch value when "distributing space"
     /// See: https://www.w3.org/TR/css3-grid-layout/#infinitely-growable
     pub infinitely_growable: bool,
@@ -78,6 +81,7 @@ impl GridTrack {
             item_incurred_increase: 0.0,
             base_size_planned_increase: 0.0,
             growth_limit_planned_increase: 0.0,
+            growth_limit_is_planned: false,
             infinitely_growable: false,
         }
     }
@@ -142,6 +146,15 @@ impl GridTrack {
     /// Returns true if the track is flexible (has a Flex MaxTrackSizingFunction), else false.
     pub fn fit_content_limited_growth_limit(&self, axis_available_grid_space: Option<f32>) -> f32 {
         f32_min(self.growth_limit, self.fit_content_limit(axis_available_grid_space))
+    }
+
+    #[inline]
+    /// RINCH (rinch #3944): plan to raise the growth limit by `increase`, or to it where the limit is
+    /// infinite. An item that contributes nothing plans zero, and that too makes the limit finite: a
+    /// track of empty items has no room to grow (css-grid-1 §11.5 and §11.5.1).
+    pub fn plan_growth_limit_increase(&mut self, increase: f32) {
+        self.growth_limit_planned_increase = f32_max(self.growth_limit_planned_increase, increase);
+        self.growth_limit_is_planned = true;
     }
 
     #[inline]

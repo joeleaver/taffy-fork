@@ -242,11 +242,6 @@ fn size_track_to_fit_non_spanning_item<Tree, EstimateFunction>(
         }
         _ => unreachable!(),
     };
-    let growth_limit_min_content_contribution = if !item.overflow.get(axis).is_scroll_container() {
-        Some(item_sizer.min_content_contribution(item, axis_tracks))
-    } else {
-        None
-    };
     let growth_limit_max_content_contribution = item_sizer.max_content_contribution(item, axis_tracks);
     let growth_limit_intrinsic_min_content_contribution = item_sizer.min_content_contribution(item, axis_tracks);
     let track = &mut axis_tracks[track_index as usize];
@@ -254,28 +249,23 @@ fn size_track_to_fit_non_spanning_item<Tree, EstimateFunction>(
 
     // Handle growth limits
     if track.max_track_sizing_function.is_fit_content() {
-        // If item is not a scroll container, then increase the growth limit to at least the
-        // size of the min-content contribution
-        if let Some(min_content_contribution) = growth_limit_min_content_contribution {
-            track.growth_limit_planned_increase =
-                f32_max(track.growth_limit_planned_increase, min_content_contribution);
-        }
-
-        // Always increase the growth limit to at least the size of the *fit-content limited*
-        // max-content contribution
+        // Increase the growth limit to at least the size of the *fit-content limited* max-content
+        // contribution.
+        //
+        // RINCH (rinch #3944): the item's minimum contribution floors it, by the base size, and not
+        // its min-content contribution: Chrome 159 makes a `fit-content(40px)` track 40 around a
+        // `min-width: 0` item of 220px content, and 220 where the minimum is `auto`.
         let fit_content_limit = track.fit_content_limit(axis_inner_node_size);
         let max_content_contribution = f32_min(growth_limit_max_content_contribution, fit_content_limit);
-        track.growth_limit_planned_increase = f32_max(track.growth_limit_planned_increase, max_content_contribution);
+        track.plan_growth_limit_increase(max_content_contribution);
     } else if track.max_track_sizing_function.is_max_content_alike()
         || track.max_track_sizing_function.uses_percentage() && axis_inner_node_size.is_none()
     {
         // If the container size is indefinite and has not yet been resolved then percentage sized
         // tracks should be treated as auto (this matches Chrome's behaviour and seems sensible)
-        track.growth_limit_planned_increase =
-            f32_max(track.growth_limit_planned_increase, growth_limit_max_content_contribution);
+        track.plan_growth_limit_increase(growth_limit_max_content_contribution);
     } else if track.max_track_sizing_function.is_intrinsic() {
-        track.growth_limit_planned_increase =
-            f32_max(track.growth_limit_planned_increase, growth_limit_intrinsic_min_content_contribution);
+        track.plan_growth_limit_increase(growth_limit_intrinsic_min_content_contribution);
     }
 }
 
@@ -295,7 +285,11 @@ fn size_tracks_to_fit_non_spanning_items<Tree, EstimateFunction>(
     }
 
     for track in axis_tracks.iter_mut() {
-        if track.growth_limit_planned_increase > 0.0 {
+        // RINCH (rinch #3944): also where every item contributes nothing: the limit of a row whose
+        // items are all 0 tall is 0, not infinite, or it took a share of the height of an item that
+        // spans it and a row with room to grow (Chrome 159 leaves it 0 tall). Not a table's column:
+        // an empty one takes the space of a cell over it and a column of a set width.
+        if track.growth_limit_is_planned && (track.growth_limit_planned_increase > 0.0 || !params.in_proportion) {
             track.growth_limit = if track.growth_limit == f32::INFINITY {
                 track.growth_limit_planned_increase
             } else {
@@ -304,6 +298,7 @@ fn size_tracks_to_fit_non_spanning_items<Tree, EstimateFunction>(
         }
         track.infinitely_growable = false;
         track.growth_limit_planned_increase = 0.0;
+        track.growth_limit_is_planned = false;
         if track.growth_limit < track.base_size {
             track.growth_limit = track.base_size;
         }
@@ -359,31 +354,16 @@ fn increase_sizes_for_intrinsic_minimums<Tree, EstimateFunction>(
                     .definite_value(axis_inner_node_size, |val, basis| item_sizer.calc(val, basis))
                     .is_none()
             };
-            if item.overflow.get(axis).is_scroll_container() {
-                let fit_content_limit =
-                    move |track: &GridTrack| track.fit_content_limited_growth_limit(axis_inner_node_size);
-                distribute_item_space_to_base_size(
-                    is_flex,
-                    space,
-                    tracks,
-                    has_intrinsic_min_track_sizing_function,
-                    fit_content_limit,
-                    IntrinsicContributionType::Minimum,
-                    axis_inner_node_size,
-                    in_proportion,
-                );
-            } else {
-                distribute_item_space_to_base_size(
-                    is_flex,
-                    space,
-                    tracks,
-                    has_intrinsic_min_track_sizing_function,
-                    |track| track.growth_limit,
-                    IntrinsicContributionType::Minimum,
-                    axis_inner_node_size,
-                    in_proportion,
-                );
-            }
+            distribute_item_space_to_base_size(
+                is_flex,
+                space,
+                tracks,
+                has_intrinsic_min_track_sizing_function,
+                |track| track.growth_limit,
+                IntrinsicContributionType::Minimum,
+                axis_inner_node_size,
+                in_proportion,
+            );
         }
     }
     flush_planned_base_size_increases(axis_tracks);
@@ -410,31 +390,16 @@ fn increase_sizes_for_content_based_minimums<Tree, EstimateFunction>(
         let space = item_sizer.min_content_contribution(item, axis_tracks);
         let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
         if space > 0.0 {
-            if item.overflow.get(axis).is_scroll_container() {
-                let fit_content_limit =
-                    move |track: &GridTrack| track.fit_content_limited_growth_limit(axis_inner_node_size);
-                distribute_item_space_to_base_size(
-                    is_flex,
-                    space,
-                    tracks,
-                    has_min_or_max_content_min_track_sizing_function,
-                    fit_content_limit,
-                    IntrinsicContributionType::Minimum,
-                    axis_inner_node_size,
-                    in_proportion,
-                );
-            } else {
-                distribute_item_space_to_base_size(
-                    is_flex,
-                    space,
-                    tracks,
-                    has_min_or_max_content_min_track_sizing_function,
-                    |track| track.growth_limit,
-                    IntrinsicContributionType::Minimum,
-                    axis_inner_node_size,
-                    in_proportion,
-                );
-            }
+            distribute_item_space_to_base_size(
+                is_flex,
+                space,
+                tracks,
+                has_min_or_max_content_min_track_sizing_function,
+                |track| track.growth_limit,
+                IntrinsicContributionType::Minimum,
+                axis_inner_node_size,
+                in_proportion,
+            );
         }
     }
     flush_planned_base_size_increases(axis_tracks);
@@ -584,17 +549,13 @@ fn increase_growth_limits_for_intrinsic_maximums<Tree, EstimateFunction>(
         move |track: &GridTrack| !track.max_track_sizing_function.has_definite_value(axis_inner_node_size);
     for item in batch.iter_mut() {
         let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
-        let space = axis_min_content_size;
-        let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
-        if space > 0.0 {
-            distribute_item_space_to_growth_limit(
-                space,
-                tracks,
-                has_intrinsic_max_track_sizing_function,
-                inner_node_size.get(axis),
-                in_proportion,
-            );
-        }
+        distribute_item_space_to_growth_limit(
+            axis_min_content_size,
+            &mut axis_tracks[item.track_range_excluding_lines(axis)],
+            has_intrinsic_max_track_sizing_function,
+            inner_node_size.get(axis),
+            in_proportion,
+        );
     }
     // Mark any tracks whose growth limit changed from infinite to finite in this step as infinitely growable for the next step.
     flush_planned_growth_limit_increases(axis_tracks, true);
@@ -621,18 +582,13 @@ fn increase_growth_limits_for_max_content_maximums<Tree, EstimateFunction>(
     };
     for item in batch.iter_mut() {
         let axis_max_content_size = item_sizer.max_content_contribution(item, axis_tracks);
-        let space = axis_max_content_size;
-        let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
-        if space > 0.0 {
-            distribute_item_space_to_growth_limit(
-                space,
-                tracks,
-                has_max_content_max_track_sizing_function,
-                inner_node_size.get(axis),
-                in_proportion,
-            );
-        }
+        distribute_item_space_to_growth_limit(
+            axis_max_content_size,
+            &mut axis_tracks[item.track_range_excluding_lines(axis)],
+            has_max_content_max_track_sizing_function,
+            inner_node_size.get(axis),
+            in_proportion,
+        );
     }
-    // Mark any tracks whose growth limit changed from infinite to finite in this step as infinitely growable for the next step.
     flush_planned_growth_limit_increases(axis_tracks, false);
 }

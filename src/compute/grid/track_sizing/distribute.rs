@@ -27,20 +27,31 @@ pub(super) fn flush_planned_base_size_increases(tracks: &mut [GridTrack]) {
 
 /// Add any planned growth limit increases to the growth limit after a round of distributing space to growth limits
 /// Reset the planed growth limit increase to zero ready for the next round.
+///
+/// With `mark_infinitely_growable`, the tracks whose growth limit changed from infinite to finite are marked as
+/// infinitely growable for the next round.
+///
+/// RINCH (rinch #3944): an infinite limit becomes the base size where the planned increase is zero, too.
 #[inline(always)]
-pub(super) fn flush_planned_growth_limit_increases(tracks: &mut [GridTrack], set_infinitely_growable: bool) {
+pub(super) fn flush_planned_growth_limit_increases(tracks: &mut [GridTrack], mark_infinitely_growable: bool) {
     for track in tracks {
-        if track.growth_limit_planned_increase > 0.0 {
-            track.growth_limit = if track.growth_limit == f32::INFINITY {
-                track.base_size + track.growth_limit_planned_increase
-            } else {
-                track.growth_limit + track.growth_limit_planned_increase
-            };
-            track.infinitely_growable = set_infinitely_growable;
-        } else {
-            track.infinitely_growable = false;
+        let was_infinite = track.growth_limit == f32::INFINITY;
+        if track.growth_limit_is_planned {
+            track.growth_limit =
+                growth_limit_or_base_size(track) + core::mem::take(&mut track.growth_limit_planned_increase);
         }
-        track.growth_limit_planned_increase = 0.0
+        track.infinitely_growable = mark_infinitely_growable && was_infinite && track.growth_limit_is_planned;
+        track.growth_limit_is_planned = false;
+    }
+}
+
+/// The size a track's growth limit grows from: the growth limit, or the base size if it is infinite
+#[inline(always)]
+fn growth_limit_or_base_size(track: &GridTrack) -> f32 {
+    if track.growth_limit == f32::INFINITY {
+        track.base_size
+    } else {
+        track.growth_limit
     }
 }
 
@@ -198,15 +209,21 @@ pub(super) fn distribute_item_space_to_base_size(
                 filter = (|_| true) as fn(&GridTrack) -> bool;
             }
 
-            // When distributing beyond limits, growth limits are ignored, but the argument
-            // to any fit-content() max track sizing function still caps growth.
+            // When distributing beyond limits, growth limits are ignored, but the argument to any
+            // fit-content() max track sizing function still caps a max-content contribution.
+            //
+            // RINCH (rinch #3944): not a minimum or min-content one. Chrome 159 shares an item's
+            // minimum of 100px over `fit-content(40px) auto` tracks as 50 and 50.
             distribute_space_up_to_limits(
                 extra_space,
                 tracks,
                 |track| track_is_affected(track) && filter(track),
                 &beyond_limits_proportion,
                 get_base_size,
-                |track| track.fit_content_limit(axis_inner_node_size),
+                |track| match intrinsic_contribution_type {
+                    IntrinsicContributionType::Minimum => f32::INFINITY,
+                    IntrinsicContributionType::Maximum => track.fit_content_limit(axis_inner_node_size),
+                },
             );
         }
 
@@ -233,62 +250,50 @@ pub(super) fn distribute_item_space_to_growth_limit(
     axis_inner_node_size: Option<f32>,
     in_proportion: bool,
 ) {
-    // Skip this distribution if there is either
-    //   - no space to distribute
-    //   - no affected tracks to distribute space to
-    if space == 0.0 || tracks.iter().filter(|track| track_is_affected(track)).count() == 0 {
+    // Skip this distribution if there are no affected tracks to distribute space to. An item that has
+    // no space to distribute still makes their infinite growth limits finite.
+    if !tracks.iter().any(&track_is_affected) {
         return;
     }
 
     // 1. Find the space to distribute
-    let track_sizes: f32 = tracks
-        .iter()
-        .map(|track| if track.growth_limit == f32::INFINITY { track.base_size } else { track.growth_limit })
-        .sum();
+    let track_sizes: f32 = tracks.iter().map(growth_limit_or_base_size).sum();
     let extra_space: f32 = f32_max(0.0, space - track_sizes);
 
     // 2. Distribute space up to limits:
-    // For growth limits the limit is either Infinity, or the growth limit itself. Which means that:
-    //   - If there are any tracks with infinite limits then all space will be distributed to those track(s).
-    //   - Otherwise no space will be distributed as part of this step
-    let number_of_growable_tracks = tracks
-        .iter()
-        .filter(|track| track_is_affected(track))
-        .filter(|track| {
-            track.infinitely_growable || track.fit_content_limited_growth_limit(axis_inner_node_size) == f32::INFINITY
-        })
-        .count();
-    if number_of_growable_tracks > 0 {
-        let item_incurred_increase = extra_space / number_of_growable_tracks as f32;
-        for track in tracks.iter_mut().filter(|track| track_is_affected(track)).filter(|track| {
-            track.infinitely_growable || track.fit_content_limited_growth_limit(axis_inner_node_size) == f32::INFINITY
-        }) {
-            track.item_incurred_increase = item_incurred_increase;
-        }
-    } else {
-        // 3. Distribute space beyond limits
-        // If space remains after all tracks are frozen, unfreeze and continue to distribute space to the item-incurred increase
-        // ...when handling any intrinsic growth limit: all affected tracks.
-        let size =
-            |track: &GridTrack| if track.growth_limit == f32::INFINITY { track.base_size } else { track.growth_limit };
-        let in_proportion =
-            in_proportion && tracks.iter().filter(|t| track_is_affected(t)).map(size).sum::<f32>() > 0.0;
-        distribute_space_up_to_limits(
-            extra_space,
-            tracks,
-            &track_is_affected,
-            move |track: &GridTrack| if in_proportion { size(track) } else { 1.0 },
-            size,
-            move |track| track.fit_content_limit(axis_inner_node_size),
-        );
-    };
+    // For growth limits the limit is infinity if the growth limit is, or if the track is marked as
+    // infinitely growable, and else the growth limit itself: such a track does not grow in this step.
+    //
+    // RINCH (rinch #3944): the argument of a `fit-content()` track caps it here and is no reason to
+    // leave it out: Chrome 159 shares 100px over `fit-content(40px) auto` rows as 40 and 60.
+    let fit_content_limit = |track: &GridTrack| track.fit_content_limit(axis_inner_node_size);
+    let extra_space = distribute_space_up_to_limits(
+        extra_space,
+        tracks,
+        |track| track_is_affected(track) && (track.infinitely_growable || track.growth_limit == f32::INFINITY),
+        |_| 1.0,
+        growth_limit_or_base_size,
+        fit_content_limit,
+    );
+
+    // 3. Distribute space beyond limits
+    // If space remains after all tracks are frozen, unfreeze and continue to distribute space to the item-incurred increase
+    // ...when handling any intrinsic growth limit: all affected tracks.
+    let in_proportion = in_proportion
+        && tracks.iter().filter(|track| track_is_affected(track)).map(growth_limit_or_base_size).sum::<f32>() > 0.0;
+    distribute_space_up_to_limits(
+        extra_space,
+        tracks,
+        &track_is_affected,
+        move |track: &GridTrack| if in_proportion { growth_limit_or_base_size(track) } else { 1.0 },
+        growth_limit_or_base_size,
+        fit_content_limit,
+    );
 
     // 4. For each affected track, if the track’s item-incurred increase is larger than the track’s planned increase
     // set the track’s planned increase to that value.
-    for track in tracks.iter_mut() {
-        if track.item_incurred_increase > track.growth_limit_planned_increase {
-            track.growth_limit_planned_increase = track.item_incurred_increase;
-        }
+    for track in tracks.iter_mut().filter(|track| track_is_affected(track)) {
+        track.plan_growth_limit_increase(track.item_incurred_increase);
 
         // Reset the item_incurresed increase ready for the next space distribution
         track.item_incurred_increase = 0.0;
