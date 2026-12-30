@@ -6,8 +6,8 @@ use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Baselines, Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId};
 use crate::util::debug::debug_log;
-use crate::util::sys::Vec;
-use crate::util::MaybeResolve;
+use crate::util::sys::{f32_max, Vec};
+use crate::util::{MaybeMath, MaybeResolve};
 use crate::{BoxGenerationMode, Dimension, Direction};
 
 mod absolute;
@@ -60,6 +60,8 @@ struct FlexItem {
     /// The raw size style of this item. Used to detect and resolve sizing
     /// keywords (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, and `stretch`)
     size_style: Size<Dimension>,
+    /// RINCH: whether the item is a compressible replaced element (a picture)
+    is_replaced: bool,
     /// RINCH: whether the item is a compressible replaced element in the horizontal axis: a
     /// replaced element whose `width` or `max-width` is a percentage (css-sizing-3 §5.2.2)
     is_compressible: bool,
@@ -71,8 +73,14 @@ struct FlexItem {
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
     max_size: Size<Option<f32>>,
+    /// RINCH (rinch #3944): whether the item's `flex-basis` is `content`: its preferred main size
+    /// is then no part of its flex base size
+    basis_is_content: bool,
     /// The aspect ratio of this item
     aspect_ratio: Option<f32>,
+    /// What `box-sizing: content-box` adds to a size style: the item's padding and border, or
+    /// nothing for `border-box`
+    box_sizing_adjustment: Size<f32>,
     /// RINCH (#1562): `CoreStyle::ratio_height_is_content_floor` of this item
     ratio_height_is_content_floor: bool,
     /// RINCH: `FlexboxItemStyle::resolves_own_width` of this item: an automatic-layout table,
@@ -151,6 +159,70 @@ struct FlexItem {
 }
 
 impl FlexItem {
+    /// RINCH (rinch #3944): the main size `cross` gives through the item's aspect ratio, if it has
+    /// one. The ratio is of the box `box-sizing` names (css-sizing-4 §5.1), so the padding and
+    /// border of a `content-box` item are taken off before it and added after it; `cross` and the
+    /// answer are border box sizes.
+    fn main_through_ratio(&self, dir: FlexDirection, cross: f32) -> Option<f32> {
+        let ratio = self.aspect_ratio?;
+        let cross = f32_max(cross - self.box_sizing_adjustment.cross(dir), 0.0);
+        Some(if dir.is_row() { cross * ratio } else { cross / ratio } + self.box_sizing_adjustment.main(dir))
+    }
+
+    /// RINCH (rinch #3944): the cross size `main` gives through the item's aspect ratio (see
+    /// [`Self::main_through_ratio`])
+    fn cross_through_ratio(&self, dir: FlexDirection, main: f32) -> Option<f32> {
+        let ratio = self.aspect_ratio?;
+        let main = f32_max(main - self.box_sizing_adjustment.main(dir), 0.0);
+        Some(if dir.is_row() { main / ratio } else { main * ratio } + self.box_sizing_adjustment.cross(dir))
+    }
+
+    /// RINCH (rinch #3944): the item's min and max main size as they hold its contribution to its
+    /// container's main size. In a row those of its height count through its aspect ratio
+    /// (css-sizing-4 §5.1): Chrome 159 makes an absolute row of an empty
+    /// `aspect-ratio: 16/9; min-height: 50px` item 89 wide.
+    fn main_limits(&self, dir: FlexDirection) -> (Option<f32>, Option<f32>) {
+        if !dir.is_row() || self.aspect_ratio.is_none() {
+            return (self.min_size.main(dir), self.max_size.main(dir));
+        }
+        let (min, max) = self.limits_through_ratio();
+        (min.main(dir), max.main(dir))
+    }
+
+    /// RINCH (rinch #3944): the item's min and max sizes, each axis without one of its own taking the
+    /// other's through the aspect ratio where its preferred size is `auto`
+    /// (see [`Size::maybe_transfer_aspect_ratio`]). The ratio is of the `box-sizing` box
+    /// ([`Self::main_through_ratio`]), and a transferred minimum is no more than the axis's own
+    /// maximum: an `aspect-ratio: 16/9; min-height: 50px; max-width: 60px` item is 60 wide.
+    fn limits_through_ratio(&self) -> (Size<Option<f32>>, Size<Option<f32>>) {
+        let transfer = |limit: Size<Option<f32>>| {
+            let inner = Size {
+                width: limit.width.map(|width| f32_max(width - self.box_sizing_adjustment.width, 0.0)),
+                height: limit.height.map(|height| f32_max(height - self.box_sizing_adjustment.height, 0.0)),
+            };
+            inner
+                .maybe_transfer_aspect_ratio(self.preferred_size, self.aspect_ratio)
+                .maybe_add(self.box_sizing_adjustment)
+        };
+        let min = self.min_size.or(transfer(self.min_size).maybe_min(self.max_size));
+        (min, self.max_size.or(transfer(self.max_size)))
+    }
+
+    /// RINCH (rinch #3944): whether the item is in a row and has a `width` that its flex base size
+    /// leaves out, by `flex-basis: content`. Its contribution to the row's own size is still its
+    /// outer min- or max-content contribution, which that `width` is (css-flexbox-1 §9.9.1 and
+    /// §9.9.3): Chrome 159 makes a floated row around a `flex: 0 1 content; width: 150px` item of
+    /// 480px content 150 wide, and one of `width: max-content` 480 at a min-content width. A
+    /// column's height is that of its flexed items instead.
+    fn basis_ignores_width(&self, dir: FlexDirection) -> bool {
+        self.basis_is_content
+            && dir.is_row()
+            && (self.size.width.is_some() || {
+                let width = self.size_style.width.into_raw();
+                width.is_min_content() || width.is_max_content()
+            })
+    }
+
     /// Returns true if the item is a <https://www.w3.org/TR/css-overflow-3/#scroll-container>
     fn is_scroll_container(&self) -> bool {
         self.overflow.x.is_scroll_container() | self.overflow.y.is_scroll_container()
@@ -312,14 +384,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     let LayoutInput { known_dimensions, run_mode, .. } = inputs;
 
     // Define some general constants we will need for the remainder of the algorithm.
-    let mut constants = compute_constants(
-        tree,
-        node,
-        known_dimensions,
-        inputs.known_dimensions_are_definite,
-        inputs.parent_size,
-        inputs.available_space,
-    );
+    let mut constants = compute_constants(tree, node, &inputs);
 
     // 9. Flex Layout Algorithm
 

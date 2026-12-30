@@ -7,10 +7,11 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
-use super::base_size::is_column_table;
+use super::base_size::{content_cross_space, is_column_table, stretched_cross_size};
 use super::{horizontal_cross_less_margins, sum_axis_gaps, AlgoConstants, FlexItem, FlexLine};
+use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
 use crate::geometry::{Line, Size};
-use crate::style::{AlignSelf, AvailableSpace};
+use crate::style::{AlignSelf, AvailableSpace, FlexDirection};
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, SizingMode};
 use crate::util::debug::debug_log;
 use crate::util::sys::{f32_max, f32_min};
@@ -115,6 +116,17 @@ pub(super) fn determine_container_main_size(
                             .items
                             .iter()
                             .map(|child| {
+                                // RINCH (rinch #3944): an unused `width` is part of the item's
+                                // contribution, which its basis then is not
+                                if child.basis_ignores_width(dir) {
+                                    return item_intrinsic_main_contribution(
+                                        tree,
+                                        child,
+                                        available_space,
+                                        constants,
+                                        true,
+                                    );
+                                }
                                 let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
                                 (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
                                     + child.margin.main_axis_sum(constants.dir))
@@ -287,6 +299,13 @@ fn intrinsic_main_contribution_inputs(
     if is_column_table(dir, item) {
         return Contribution::Known(item.hypothetical_outer_size.main(dir));
     }
+    // RINCH (rinch #3944): a column's content height is the sum of its items' hypothetical main
+    // sizes (css-flexbox-1 §9.3 and §9.8), so an item of `flex-basis: content` counts its
+    // content's height there and not its `height`: Chrome 159 makes the `auto` column around a
+    // `flex: none; flex-basis: content; height: 100px` item of 30px content 30 tall.
+    if item.basis_is_content && !constants.is_row {
+        return Contribution::Known(item.hypothetical_outer_size.main(dir));
+    }
     // RINCH: a compressible replaced item's min-content contribution in a row is computed with its
     // percentages resolved against zero (css-sizing-3 §5.2.2): its length `min-width`, or nothing,
     // floored by its padding and border. Its length `width` or flex basis gives way (rinch #2431,
@@ -297,9 +316,11 @@ fn intrinsic_main_contribution_inputs(
             item.min_size.main(dir).unwrap_or(0.0).max(padding_border_sum) + item.margin.main_axis_sum(dir),
         );
     }
-    let style_min = item.min_size.main(constants.dir);
+    // RINCH (rinch #3944): a basis of `content` beside a `width` is no measure of the item's
+    // contribution either: it neither clamps it nor stands for it.
+    let basis_measured_alike = basis_measured_alike && !item.basis_ignores_width(dir);
+    let (style_min, style_max) = item.main_limits(dir);
     let style_preferred = item.size.main(constants.dir);
-    let style_max = item.max_size.main(constants.dir);
 
     // The spec seems a bit unclear on this point (my initial reading was that the `.maybe_max(style_preferred)` should
     // not be included here), however this matches both Chrome and Firefox as of 9th March 2023.
@@ -361,17 +382,26 @@ fn intrinsic_main_contribution_inputs(
                 .map_definite_value(|val| constants.divided_cross_space(cross_axis_parent_size.unwrap_or(val)))
                 .maybe_clamp(child_min_cross, child_max_cross);
 
-            let child_available_space = available_space
+            let mut child_available_space = available_space
                 .with_cross(dir, horizontal_cross_less_margins(constants, cross_axis_available_space, item.margin));
+            if let Some(space) = content_cross_space(constants, child_available_space.cross(dir), item) {
+                child_available_space.set_cross(dir, space);
+            }
+            // RINCH (rinch #3944): a `width` that is a content keyword is the item's contribution
+            // under either constraint, where a basis of `content` does not hold it to that size.
+            if item.basis_ignores_width(dir) {
+                if let Some(SizingKeywordResolution::Measure(available)) =
+                    resolve_sizing_keyword(item.size_style.main(dir), None, None)
+                {
+                    child_available_space.set_main(dir, available);
+                }
+            }
 
             // Known dimensions for child sizing
             let child_known_dimensions = {
                 let mut ckd = item.size.with_main(dir, None);
                 if item.align_self == AlignSelf::STRETCH && ckd.cross(dir).is_none() {
-                    ckd.set_cross(
-                        dir,
-                        cross_axis_available_space.into_option().maybe_sub(item.margin.cross_axis_sum(dir)),
-                    );
+                    ckd.set_cross(dir, stretched_cross_size(constants, cross_axis_available_space, item));
                 }
                 ckd
             };
@@ -391,18 +421,11 @@ fn measured_intrinsic_main_contribution(
     measured_main_size: f32,
 ) -> f32 {
     let dir = constants.dir;
-    let style_min = item.min_size.main(constants.dir);
-    let style_max = item.max_size.main(constants.dir);
+    let (style_min, style_max) = item.main_limits(dir);
 
     // A known cross size is transferred through the item's aspect-ratio
     // and floors the measured content size
-    let transferred_main_size = item.aspect_ratio.zip(child_known_dimensions.cross(dir)).map(|(ratio, cross)| {
-        if constants.is_row {
-            cross * ratio
-        } else {
-            cross / ratio
-        }
-    });
+    let transferred_main_size = child_known_dimensions.cross(dir).and_then(|cross| item.main_through_ratio(dir, cross));
 
     let content_main_size =
         measured_main_size.maybe_max(transferred_main_size) + item.margin.main_axis_sum(constants.dir);
@@ -420,7 +443,10 @@ fn measured_intrinsic_main_contribution(
     // Ultimately, this was not found by reading the spec, but by trial and error fixing tests to align with Webkit/Firefox output.
     // (see the `flex_basis_unconstraint_row` and `flex_basis_uncontraint_column` generated tests which demonstrate this)
     if constants.is_row {
-        content_main_size.maybe_clamp(style_min, style_max)
+        // RINCH (rinch #3944): its automatic minimum is in the contribution too: an `aspect-ratio: 2`
+        // item of 90px content is 80 wide through the ratio in a row 40 tall, and holds the row at 90.
+        let minimum = item.resolved_minimum_main_size + item.margin.main_axis_sum(constants.dir);
+        content_main_size.maybe_clamp(style_min, style_max).max(minimum)
     } else {
         content_main_size.max(item.flex_basis).maybe_clamp(style_min, style_max)
     }
@@ -434,7 +460,8 @@ fn measured_intrinsic_main_contribution(
 ///
 /// The max-content size is the sum of the items' max-content contributions. An item's flex base
 /// size, from a max-content measure, is that contribution, except where a `flex-basis` set it:
-/// `flex: 1 1 0` makes a basis of 0 whatever the content, and such an item is measured. The
+/// `flex: 1 1 0` makes a basis of 0 whatever the content, and such an item is measured, and
+/// `flex-basis: content` leaves out a `width`, which is then the contribution (§9.9.3). The
 /// min-content size is the sum of the items' min-content contributions in a single-line
 /// container and the largest of them in a multi-line one (CSS Flexbox 1 §9.9.1). Each is found
 /// only when the answer needs it, so a container whose content fits its room measures nothing
@@ -454,21 +481,24 @@ fn fit_content_main_size(
     let gap = constants.gap.main(dir);
     let items = || lines.iter().flat_map(|line| line.items.iter());
     let item_count = items().count();
-    // A basis that a `flex-basis` set, not the content or the preferred size.
-    let basis_overrides_content =
-        |item: &FlexItem| item.flex_basis_is_definite && item.size.main(dir).is_none() && item.aspect_ratio.is_none();
+    // A basis that a `flex-basis` set, not the content or the preferred size, or that is the
+    // content's where the preferred size is the contribution.
+    let basis_is_not_contribution = |item: &FlexItem| {
+        (item.flex_basis_is_definite && item.size.main(dir).is_none() && item.aspect_ratio.is_none())
+            || item.basis_ignores_width(dir)
+    };
 
     // An item with a max size contributes its basis capped by it, which its hypothetical size in
     // `longest_line` is not (rinch #2389 review).
     let has_max_size = |item: &FlexItem| item.max_size.main(dir).is_some();
-    let max_content = if !constants.is_wrap && !items().any(basis_overrides_content) && !items().any(has_max_size) {
+    let max_content = if !constants.is_wrap && !items().any(basis_is_not_contribution) && !items().any(has_max_size) {
         // One line, every item at its max-content basis.
         longest_line
     } else {
         let max_content_space = available_space.with_main(dir, AvailableSpace::MaxContent);
         let mut sum = 0.0;
         for item in items() {
-            sum += if basis_overrides_content(item) {
+            sum += if basis_is_not_contribution(item) {
                 item_intrinsic_main_contribution(tree, item, max_content_space, constants, false)
             } else {
                 max_content_outer_length(item, constants)
@@ -479,7 +509,7 @@ fn fit_content_main_size(
     if max_content <= room {
         return max_content;
     }
-    if constants.is_wrap && longest_line <= room && !items().any(basis_overrides_content) {
+    if constants.is_wrap && longest_line <= room && !items().any(basis_is_not_contribution) {
         // Lines that each fit the room: no item's min-content contribution, at most its basis,
         // passes the room either.
         return room;
@@ -503,7 +533,7 @@ fn fit_content_main_size(
 fn max_content_outer_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
     let dir = constants.dir;
     let padding_border_sum = (item.padding + item.border).main_axis_sum(dir);
-    (item.flex_basis.maybe_min(item.max_size.main(dir)).maybe_max(item.min_size.main(dir))
+    (item.flex_basis.maybe_min(item.main_limits(dir).1).maybe_max(line_minimum(item, dir))
         + item.margin.main_axis_sum(dir))
     .max(padding_border_sum)
 }
@@ -511,6 +541,18 @@ fn max_content_outer_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
 /// The outer length of `item` at its hypothetical main size, as a line holds it.
 fn hypothetical_outer_main_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
     let padding_border_sum = (item.padding + item.border).main_axis_sum(constants.dir);
-    (item.flex_basis.maybe_max(item.min_size.main(constants.dir)) + item.margin.main_axis_sum(constants.dir))
+    (item.flex_basis.maybe_max(line_minimum(item, constants.dir)) + item.margin.main_axis_sum(constants.dir))
         .max(padding_border_sum)
+}
+
+/// The minimum main size a line holds `item` to. RINCH (rinch #3944): in a row, with an aspect
+/// ratio, its automatic minimum too, which can be more than a basis that is its height through the
+/// ratio.
+fn line_minimum(item: &FlexItem, dir: FlexDirection) -> Option<f32> {
+    let minimum = item.main_limits(dir).0;
+    if dir.is_row() && item.aspect_ratio.is_some() {
+        Some(item.resolved_minimum_main_size.maybe_max(minimum))
+    } else {
+        minimum
+    }
 }

@@ -8,7 +8,8 @@ use super::{static_aligned_x, static_inline_room, BlockItem};
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{
-    has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords, stretch_height_limits,
+    absolute_height_is_definite, has_min_max_keyword, resolve_absolute_min_max_keywords,
+    resolve_absolute_sizing_keywords, stretch_height_limits,
 };
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{AvailableSpace, CoreStyle, Overflow, Position};
@@ -397,7 +398,6 @@ fn measure_absolute_child(
 #[inline(never)]
 fn measured_absolute_child_size(child: &AbsoluteChild, measured_size: Size<f32>) -> Size<f32> {
     let known_dimensions = child.known_dimensions;
-    let box_sizing_adjustment = child.box_sizing_adjustment;
     let mut size = known_dimensions.unwrap_or(measured_size);
     if child.table_height_is_box {
         // A table measured at its own `height`: its wrapper's, captions included (rinch #3857)
@@ -407,16 +407,21 @@ fn measured_absolute_child_size(child: &AbsoluteChild, measured_size: Size<f32>)
     // width (declared, from the insets or from the content), outright or as a floor
     // under the content's height. A leaf measured in `ContentSize` mode does not
     // apply the ratio itself.
-    match (known_dimensions.height, child.aspect_ratio) {
-        (None, Some(ratio)) => {
-            let width = size.width.maybe_clamp(child.min_size.width, child.max_size.width);
-            let ratio_height = (width - box_sizing_adjustment.width).max(0.0) / ratio + box_sizing_adjustment.height;
+    match (known_dimensions.height, absolute_child_ratio_height(child, size.width)) {
+        (None, Some(ratio_height)) => {
             let height =
                 if child.ratio_height_is_content_floor { f32_max(size.height, ratio_height) } else { ratio_height };
             Size { width: size.width, height }
         }
         _ => size,
     }
+}
+
+/// The height an absolutely positioned child's aspect ratio gives it from its `width`, not clamped
+fn absolute_child_ratio_height(child: &AbsoluteChild, width: f32) -> Option<f32> {
+    let width = width.maybe_clamp(child.min_size.width, child.max_size.width);
+    let Size { width: extra_width, height: extra_height } = child.box_sizing_adjustment;
+    child.aspect_ratio.map(|ratio| (width - extra_width).max(0.0) / ratio + extra_height)
 }
 
 /// An absolutely positioned child's final size, clamped, and whether its height is imposed from
@@ -445,6 +450,10 @@ fn lay_out_absolute_child(
     area_size: Size<f32>,
     height_is_outer: bool,
 ) -> LayoutOutput {
+    // The ratio's height is definite, but not one that the content outgrew
+    let ratio_height = absolute_child_ratio_height(child, final_size.width);
+    let is_ratio_height =
+        ratio_height.maybe_clamp(child.min_size.height, child.max_size.height) == Some(final_size.height);
     tree.perform_child_layout_with_outer_height(
         node_id,
         final_size.map(Some),
@@ -453,6 +462,8 @@ fn lay_out_absolute_child(
         SizingMode::ContentSize,
         Line::FALSE,
         height_is_outer,
+        absolute_height_is_definite(child.known_dimensions.height, child.size_style.height, child.resolves_own_height)
+            || is_ratio_height,
     )
 }
 

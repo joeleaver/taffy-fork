@@ -289,6 +289,13 @@ pub trait LayoutGridContainer: LayoutPartialTree {
     /// Get the child's styles
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_>;
 
+    /// RINCH (rinch #3944): the inline boxes on a box's own lines, which are no children of it here:
+    /// the box, or a leaf in it, measures them itself. Grid layout asks for them to find the items
+    /// whose width depends on their height. None unless the tree says otherwise.
+    fn inline_boxes(&self, _node: NodeId) -> crate::util::sys::Vec<NodeId> {
+        crate::util::sys::Vec::new()
+    }
+
     /// Set the node's detailed grid information
     ///
     /// Implementing this method is optional. Doing so allows you to access details about the the grid such as
@@ -428,11 +435,13 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
             sizing_mode,
             vertical_margins_are_collapsible,
             false,
+            true,
         )
     }
 
     /// RINCH: [`Self::perform_child_layout`], saying whether a known height was imposed from
-    /// outside the box ([`LayoutInput::known_height_is_outer`])
+    /// outside the box ([`LayoutInput::known_height_is_outer`]), and whether it is definite
+    /// ([`LayoutInput::known_dimensions_are_definite`]): one measured from the box is not
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn perform_child_layout_with_outer_height(
@@ -444,12 +453,13 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
         sizing_mode: SizingMode,
         vertical_margins_are_collapsible: Line<bool>,
         known_height_is_outer: bool,
+        known_height_is_definite: bool,
     ) -> LayoutOutput {
         self.compute_child_layout(
             node_id,
             LayoutInput {
                 known_dimensions,
-                known_dimensions_are_definite: Size { width: true, height: true },
+                known_dimensions_are_definite: Size { width: true, height: known_height_is_definite },
                 parent_size,
                 available_space,
                 sizing_mode,

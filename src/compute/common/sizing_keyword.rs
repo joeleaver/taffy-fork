@@ -383,3 +383,18 @@ pub(crate) fn resolve_absolute_sizing_keywords(
         }
     }
 }
+
+/// RINCH (rinch #3944): whether an absolutely positioned box's height is definite: found from its
+/// `height`, its insets or its aspect ratio before it was measured (`known_height`), and not its
+/// content's, which a `min-content`, `max-content` or `fit-content` height is. A percentage inside
+/// a box whose height is its content's is `auto`, and a grid's rows are not sized to fit it, even
+/// where a `max-height` holds it (Chrome 159). A table sizes its own rows
+/// ([`crate::CoreStyle::resolves_own_height`]).
+pub(crate) fn absolute_height_is_definite(
+    known_height: Option<f32>,
+    height_style: Dimension,
+    resolves_own_height: bool,
+) -> bool {
+    let is_content = height_style.is_sizing_keyword() && !height_style.is_stretch();
+    resolves_own_height || (known_height.is_some() && !is_content)
+}

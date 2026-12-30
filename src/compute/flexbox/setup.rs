@@ -4,11 +4,11 @@
 //!
 //! RINCH (rinch #3595): split out of `flexbox.rs`, unchanged.
 use super::{AlgoConstants, FlexItem};
-use crate::compute::common::sizing_keyword::has_min_max_keyword;
+use crate::compute::common::sizing_keyword::{has_min_max_keyword, with_own_stretch};
 use crate::geometry::{Rect, Size};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, LengthPercentageAuto, Overflow, Position};
 use crate::style::{CoreStyle, FlexboxContainerStyle, FlexboxItemStyle};
-use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId};
+use crate::tree::{LayoutFlexboxContainer, LayoutInput, LayoutPartialTreeExt, NodeId};
 use crate::util::sys::Vec;
 use crate::util::MaybeMath;
 use crate::util::{MaybeResolve, ResolveOrZero};
@@ -19,11 +19,9 @@ use crate::{BoxGenerationMode, BoxSizing, Direction};
 pub(super) fn compute_constants(
     tree: &impl LayoutFlexboxContainer,
     node: NodeId,
-    known_dimensions: Size<Option<f32>>,
-    known_dimensions_are_definite: Size<bool>,
-    parent_size: Size<Option<f32>>,
-    available_space: Size<AvailableSpace>,
+    inputs: &LayoutInput,
 ) -> AlgoConstants {
+    let LayoutInput { known_dimensions, known_dimensions_are_definite, parent_size, available_space, .. } = *inputs;
     let style = tree.get_flexbox_container_style(node);
     let dir = style.flex_direction();
     let is_row = dir.is_row();
@@ -78,6 +76,35 @@ pub(super) fn compute_constants(
         has_definite_cross_size || matches!(available_space.cross(dir), AvailableSpace::Definite(_));
     let gap = style.gap().resolve_or_zero(node_inner_size.or(Size::zero()), |val, basis| tree.calc(val, basis));
 
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style
+        .min_size()
+        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+        .maybe_transfer_aspect_ratio(style_size, aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    let max_size = style
+        .max_size()
+        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+        .maybe_transfer_aspect_ratio(style_size, aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    // RINCH (rinch #3944): a `stretch` min or max size fills the containing block here too, where
+    // it holds a size that comes from the items (an `auto` height), as a block or a grid
+    // container's does. Not in an axis whose size is known: `resolve_container_sizing` or the
+    // parent applied them to it, and the parent knows whether its own size is definite (a column's
+    // height from its `min-height` is not, and its items' `min-height: stretch` is then nothing).
+    // There a max size less than the `stretch` min one is dropped, or it would win over it below.
+    let (filled_min, filled_max) =
+        with_own_stretch((min_size, max_size), &style, inputs, &|val, basis| tree.calc(val, basis));
+    let limits = |known: Option<f32>, own: [Option<f32>; 2], filled: [Option<f32>; 2]| match known {
+        Some(_) => (own[0], own[1].filter(|max| filled[0].map_or(true, |min| min <= *max))),
+        None => (filled[0], filled[1]),
+    };
+    let widths = limits(known_dimensions.width, [min_size.width, max_size.width], [filled_min.width, filled_max.width]);
+    let heights =
+        limits(known_dimensions.height, [min_size.height, max_size.height], [filled_min.height, filled_max.height]);
+    let (min_size, max_size) =
+        (Size { width: widths.0, height: heights.0 }, Size { width: widths.1, height: heights.1 });
+
     let container_size = Size::zero();
     let inner_container_size = Size::zero();
 
@@ -92,22 +119,8 @@ pub(super) fn compute_constants(
         is_balance,
         #[cfg(feature = "flexbox_balance")]
         line_count,
-        min_size: style
-            .min_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_transfer_aspect_ratio(
-                style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)),
-                aspect_ratio,
-            )
-            .maybe_add(box_sizing_adjustment),
-        max_size: style
-            .max_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_transfer_aspect_ratio(
-                style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)),
-                aspect_ratio,
-            )
-            .maybe_add(box_sizing_adjustment),
+        min_size,
+        max_size,
         margin,
         border,
         gap,
@@ -165,18 +178,24 @@ pub(super) fn generate_anonymous_flex_items(
             let pb_sum = (padding + border).sum_axes();
             let box_sizing_adjustment =
                 if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+            let preferred_size =
+                child_style.size().maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis));
+            let mut size = preferred_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
+            // RINCH (rinch #3944): under `flex-basis: content` the preferred main size is not the
+            // item's main size (css-flexbox-1 §7.2.3), so an `auto` cross size is not that size
+            // through the aspect ratio: it follows the used main size, as for any other basis.
+            let basis_is_content = child_style.flex_basis().is_content();
+            if basis_is_content && preferred_size.cross(constants.dir).is_none() {
+                size.set_cross(constants.dir, None);
+            }
             FlexItem {
                 node: child,
                 order: index as u32,
-                size: child_style
-                    .size()
-                    .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                preferred_size: child_style
-                    .size()
-                    .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis)),
+                size,
+                preferred_size,
+                basis_is_content,
                 size_style: child_style.size(),
+                is_replaced: child_style.is_compressible_replaced(),
                 is_compressible: child_style.is_compressible_replaced() && {
                     let percent = |raw: crate::CompactLength| raw.tag() == crate::CompactLength::PERCENT_TAG;
                     percent(child_style.size().width.into_raw()) || percent(child_style.max_size().width.into_raw())
@@ -191,6 +210,7 @@ pub(super) fn generate_anonymous_flex_items(
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_add(box_sizing_adjustment),
                 aspect_ratio,
+                box_sizing_adjustment,
                 ratio_height_is_content_floor: child_style.ratio_height_is_content_floor(),
                 resolves_own_width: child_style.resolves_own_width(),
                 cross_is_outer: false,

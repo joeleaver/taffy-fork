@@ -3,8 +3,8 @@
 //!
 //! RINCH (#3177): moved out of `track_sizing.rs` when it was split by responsibility.
 use super::distribute::distribute_space_up_to_limits;
+use super::measurer::IntrinsicSizeMeasurer;
 use crate::compute::grid::types::{GridItem, GridTrack, GridTrackKind};
-use crate::geometry::{AbstractAxis, Size};
 use crate::style::AvailableSpace;
 use crate::tree::LayoutPartialTree;
 use crate::util::sys::f32_max;
@@ -67,15 +67,18 @@ pub(super) fn maximise_tracks(
 /// This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(super) fn expand_flexible_tracks(
-    tree: &mut impl LayoutPartialTree,
-    axis: AbstractAxis,
+pub(super) fn expand_flexible_tracks<Tree, EstimateFunction>(
+    item_sizer: &mut IntrinsicSizeMeasurer<'_, '_, Tree, EstimateFunction>,
     axis_tracks: &mut [GridTrack],
     items: &mut [GridItem],
     axis_min_size: Option<f32>,
     axis_max_size: Option<f32>,
     axis_available_space_for_expansion: AvailableSpace,
-) {
+) where
+    Tree: LayoutPartialTree,
+    EstimateFunction: Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
+{
+    let axis = item_sizer.axis;
     // First, find the grid’s used flex fraction:
     let flex_fraction = match axis_available_space_for_expansion {
         // If the free space is zero:
@@ -119,10 +122,10 @@ pub(super) fn expand_flexible_tracks(
                     .iter_mut()
                     .filter(|item| item.crosses_flexible_track(axis))
                     .map(|item| {
+                        // RINCH (rinch #3944): the outer contribution, its margins included, of the
+                        // item in the other axis's tracks: for rows, wrapped at its columns' width
+                        let max_content_contribution = item_sizer.max_content_contribution(item, axis_tracks);
                         let tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
-                        // TODO: plumb estimate of other axis size (known_dimensions) in here rather than just passing Size::NONE?
-                        let max_content_contribution =
-                            item.max_content_contribution_cached(axis, tree, Size::NONE, Size::NONE);
                         find_size_of_fr(tracks, max_content_contribution)
                     })
                     .max_by(|a, b| a.total_cmp(b))

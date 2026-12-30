@@ -5,7 +5,8 @@
 //! RINCH (#3177): the item layouts are on the recursion path, so what is found before each (an
 //! absolutely positioned child's grid area) and after them all (the baseline, the overflow) is in
 //! helpers that return before the recursive calls.
-use super::container::{ContainerSize, Grid};
+use super::container::Grid;
+use super::container_size::ContainerSize;
 use super::item_alignment::align_and_position_item;
 use super::types::{GridItem, GridTrack};
 use super::OriginZeroLine;

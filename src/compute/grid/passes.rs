@@ -5,6 +5,8 @@
 //! path. Each is its own function, holding only its own few locals, so that the others' are not
 //! on the stack while it lays the items out.
 use super::container::Grid;
+use super::container_size::ContainerSize;
+use super::height_dependence::any_item_width_depends_on_row;
 use super::rescale_table_percent_columns;
 use super::table_rows::{size_table_rows, TableHeight};
 use super::track_sizing::track_sizing_algorithm;
@@ -12,7 +14,8 @@ use super::types::GridTrack;
 use crate::geometry::AbstractAxis;
 use crate::tree::{LayoutInput, LayoutPartialTreeExt};
 use crate::util::sys::f32_max;
-use crate::{CheapCloneStr, LayoutGridContainer};
+use crate::util::MaybeMath;
+use crate::{AvailableSpace, CheapCloneStr, LayoutGridContainer};
 
 /// Run the track sizing algorithm for the inline axis, the first time; returns the sum of the
 /// columns' base sizes
@@ -92,7 +95,10 @@ pub(super) fn size_rows<Tree: LayoutGridContainer>(
             tree,
             AbstractAxis::Block,
             grid.inner_min_size.get(AbstractAxis::Block),
-            grid.inner_max_size.get(AbstractAxis::Block),
+            // RINCH (rinch #3944): a `max-height` holds the grid, not its rows. Flexible rows that need
+            // more are sized again in it, once the grid's height is known (`size_rows_at_final_height`):
+            // `auto 0.5fr` rows of 85 at `max-height: 80px` are 65 and 15 in 80, not in 65 (Chrome 159).
+            None,
             grid.align_content,
             grid.justify_content,
             grid.available_grid_space,
@@ -118,8 +124,68 @@ pub(super) fn size_rows_initially<Tree: LayoutGridContainer>(
     // Run track sizing algorithm for Block axis
     size_rows(tree, grid, table_height);
     let initial_row_sum = grid.rows.iter().map(|track| track.base_size).sum::<f32>();
-    grid.inner_node_size.height = grid.inner_node_size.height.or_else(|| initial_row_sum.into());
+    if grid.table_rows.is_some() {
+        grid.inner_node_size.height = grid.inner_node_size.height.or_else(|| initial_row_sum.into());
+    }
     initial_row_sum
+}
+
+/// RINCH (rinch #3944): size the rows of a grid whose height comes from its content once more, now
+/// that its height is known, where they depend on it. Its rows were sized with an indefinite height
+/// so far, percentages as `auto` (css-grid-1 §7.2.1), which is final but for:
+///   - percentage rows and row gaps, which resolve against the height now. The other rows then share
+///     what those leave, so all of them are sized again, not the percentages alone.
+///   - flexible rows in a grid whose `max-height` is less than its rows: css-grid-1 §11.7 has the
+///     flex fraction found again in that height, and Chrome 159 every row (a `min-height: 0` item
+///     of 120px in an `auto` row over 30px in a `1fr` one makes them 50 and 30 in 80px).
+///     So with flex factors that sum to less than 1, which leave a part of the height unused.
+///   - a height that is not the one its content gave (a flex item that grew or shrank).
+///   - an item whose width depends on its row's height, in a grid whose `max-height` is less than its
+///     rows ([`any_item_width_depends_on_row`]): a dialog's stretched `aspect-ratio: 16/9` box makes
+///     Chrome 159 size the rows again in the height the dialog has, so that its body scrolls.
+#[inline(never)]
+pub(super) fn size_rows_at_final_height<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    grid: &mut Grid<Tree::CustomIdent>,
+    container: &ContainerSize,
+    table_height: &TableHeight,
+) {
+    if grid.inner_node_size.height.is_some() || grid.table_rows.is_some() {
+        return;
+    }
+    // Less than any visible difference, more than the rounding of a sum
+    const TOLERANCE: f32 = 0.05;
+    let row_sum = grid.rows.iter().map(|track| track.base_size).sum::<f32>();
+    let unlimited_height = row_sum + grid.content_box_inset.vertical_axis_sum();
+    let content_height =
+        unlimited_height.maybe_clamp(grid.min_size.height, grid.max_size.height).max(grid.padding_border_size.height);
+    let was_resized = (container.border_box.height - content_height).abs() > TOLERANCE;
+    let was_limited = unlimited_height > content_height + TOLERANCE;
+    let flex_factor_sum = grid.rows.iter().map(|track| track.flex_factor()).sum::<f32>();
+    let flexible_rows_change = was_limited || flex_factor_sum < 1.0;
+    let depends_on_height =
+        |track: &GridTrack| track.uses_percentage() || (flexible_rows_change && track.is_flexible());
+    if !was_resized
+        && !grid.rows.iter().any(depends_on_height)
+        && !(was_limited && any_item_width_depends_on_row(tree, grid))
+    {
+        return;
+    }
+
+    grid.inner_node_size.height = Some(container.content_box.height);
+    grid.available_grid_space.height = AvailableSpace::Definite(container.content_box.height);
+    clear_height_contributions(grid);
+    size_rows(tree, grid, table_height);
+}
+
+/// Forget what the items were found to contribute to the rows
+fn clear_height_contributions<S: CheapCloneStr>(grid: &mut Grid<S>) {
+    grid.items.iter_mut().for_each(|item| {
+        item.grid_area_size_cache = None;
+        item.min_content_contribution_cache.height = None;
+        item.max_content_contribution_cache.height = None;
+        item.minimum_contribution_cache.height = None;
+    });
 }
 
 /// Which of the second track sizing passes changed the items' contributions, and whether the
@@ -279,26 +345,21 @@ fn rerun_column_and_row_sizing<Tree: LayoutGridContainer>(
     );
 
     // Row sizing must be re-run (once) if:
-    //   - The grid container's height was initially indefinite and there are any rows with percentage track sizing functions
+    //   - The container is a table whose height was initially indefinite and any row has a percentage track sizing function
+    //     (a grid's are sized again once its height is known, `size_rows_at_final_height`)
     //   - Any grid item crossing an intrinsically sized track's min content contribution height has changed
     // TODO: Only rerun sizing for tracks that actually require it rather than for all tracks if any need it.
     let mut rerun_row_sizing;
     let mut intrinsic_row_contribution_changed = false;
 
     let parent_height_indefinite = !inputs.available_space.height.is_definite();
-    rerun_row_sizing = parent_height_indefinite && has_percentage_row;
+    rerun_row_sizing = grid.table_rows.is_some() && parent_height_indefinite && has_percentage_row;
 
     if !rerun_row_sizing {
         intrinsic_row_contribution_changed = row_contribution_changed(tree, grid);
         rerun_row_sizing = intrinsic_row_contribution_changed;
     } else {
-        grid.items.iter_mut().for_each(|item| {
-            // Clear intrinsic height caches
-            item.grid_area_size_cache = None;
-            item.min_content_contribution_cache.height = None;
-            item.max_content_contribution_cache.height = None;
-            item.minimum_contribution_cache.height = None;
-        });
+        clear_height_contributions(grid);
     }
 
     if rerun_row_sizing {
