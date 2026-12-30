@@ -6,6 +6,7 @@
 //! on the stack while it lays the items out.
 use super::container::Grid;
 use super::container_size::ContainerSize;
+use super::height_dependence::any_item_width_depends_on_row;
 use super::rescale_table_percent_columns;
 use super::table_rows::{size_table_rows, TableHeight};
 use super::track_sizing::track_sizing_algorithm;
@@ -139,6 +140,9 @@ pub(super) fn size_rows_initially<Tree: LayoutGridContainer>(
 ///     of 120px in an `auto` row over 30px in a `1fr` one makes them 50 and 30 in 80px).
 ///     So with flex factors that sum to less than 1, which leave a part of the height unused.
 ///   - a height that is not the one its content gave (a flex item that grew or shrank).
+///   - an item whose width depends on its row's height, in a grid whose `max-height` is less than its
+///     rows ([`any_item_width_depends_on_row`]): a dialog's stretched `aspect-ratio: 16/9` box makes
+///     Chrome 159 size the rows again in the height the dialog has, so that its body scrolls.
 #[inline(never)]
 pub(super) fn size_rows_at_final_height<Tree: LayoutGridContainer>(
     tree: &mut Tree,
@@ -161,7 +165,10 @@ pub(super) fn size_rows_at_final_height<Tree: LayoutGridContainer>(
     let flexible_rows_change = was_limited || flex_factor_sum < 1.0;
     let depends_on_height =
         |track: &GridTrack| track.uses_percentage() || (flexible_rows_change && track.is_flexible());
-    if !was_resized && !grid.rows.iter().any(depends_on_height) {
+    if !was_resized
+        && !grid.rows.iter().any(depends_on_height)
+        && !(was_limited && any_item_width_depends_on_row(tree, grid))
+    {
         return;
     }
 

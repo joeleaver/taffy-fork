@@ -344,7 +344,8 @@ fn row_tops(parent: Style, grid: Style, min: Dimension, rows: usize) -> (f32, Ve
 }
 
 /// A height that is the grid's own content's, held by a `max-height`, is not one its rows are
-/// sized to fit: they overflow it. One from outside the grid is.
+/// sized to fit: they overflow it. One from outside the grid is, and so is any where an item's width
+/// depends on its row's height.
 #[test]
 fn rows_are_not_sized_to_fit_a_height_from_their_content() {
     let max_size = Size { width: auto(), height: length(80.0) };
@@ -364,6 +365,39 @@ fn rows_are_not_sized_to_fit_a_height_from_their_content() {
         let item = Style { max_size, ..Default::default() };
         assert_eq!(row_tops(centred.clone(), item, min, 4), (80.0, vec![0.0, 40.0, 80.0, 120.0]), "min {min:?}");
     }
+
+    // Nor where a box in the first item has a ratio, unless its width depends on its row's height
+    let ratio = || Style { display: Display::Block, aspect_ratio: Some(2.0), ..Default::default() };
+    let auto_width = |height| Size { width: auto(), height };
+    let dialog = |item: Style, inner: Option<Style>| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let inner: Vec<_> = inner.into_iter().map(|style| tree.new_leaf(style).unwrap()).collect();
+        let media = tree.new_with_children(item, &inner).unwrap();
+        let long = tree.new_leaf(Style { size: auto_width(length(700.0)), ..Default::default() }).unwrap();
+        let body = Style { display: Display::Block, min_size: auto_width(zero()), ..Default::default() };
+        let body = tree.new_with_children(body, &[long]).unwrap();
+        let grid = Style {
+            display: Display::Grid,
+            flex_shrink: 0.0,
+            size: Size { width: length(400.0), height: auto() },
+            max_size: auto_width(length(480.0)),
+            ..Default::default()
+        };
+        let grid = tree.new_with_children(grid, &[media, body]).unwrap();
+        let parent = tree.new_with_children(centred.clone(), &[grid]).unwrap();
+        tree.compute_layout(parent, Size::MAX_CONTENT).unwrap();
+        (tree.layout(grid).unwrap().size.height, tree.layout(body).unwrap().size.height)
+    };
+    let (fits, overflows) = ((480.0, 280.0), (480.0, 700.0));
+    let block = || Style { display: Display::Block, ..Default::default() };
+    let sized = |size| Style { size, ..ratio() };
+    assert_eq!(dialog(ratio(), None), fits);
+    assert_eq!(dialog(Style { align_self: Some(AlignSelf::START), ..ratio() }, None), overflows);
+    assert_eq!(dialog(sized(Size { width: length(400.0), height: auto() }), None), overflows);
+    assert_eq!(dialog(block(), Some(ratio())), overflows);
+    assert_eq!(dialog(block(), Some(sized(auto_width(percent(1.0))))), fits);
+    let row = Style { display: Display::Flex, ..Default::default() };
+    assert_eq!(dialog(row, Some(Style { flex_grow: 1.0, ..ratio() })), fits);
 }
 
 /// Rows are sized with percentages as `auto` until the grid has a height, then all of them again.
@@ -447,9 +481,22 @@ fn a_ratio_items_width_is_not_from_the_room_around_the_row() {
     let low = Style { size: Size { width: auto(), height: length(40.0) }, ..absolute.clone() };
     let content = || px(90.0, 20.0);
     assert_eq!(sizes(absolute.clone(), item(auto()), content()), [(90.0, 45.0), (90.0, 45.0)]);
-    assert_eq!(sizes(absolute, item(length(100.0)), content()), [(100.0, 45.0), (90.0, 45.0)]);
+    assert_eq!(sizes(absolute.clone(), item(length(100.0)), content()), [(100.0, 45.0), (90.0, 45.0)]);
     assert_eq!(sizes(low.clone(), item(auto()), content()), [(90.0, 40.0), (90.0, 40.0)]);
     assert_eq!(sizes(low, item(length(100.0)), content()), [(100.0, 40.0), (90.0, 40.0)]);
+
+    // Its `min-height` and `max-height` hold its width through the ratio, empty or not
+    let limited = |min: Dimension, max: Dimension| Style {
+        flex_basis: auto(),
+        min_size: Size { width: auto(), height: min },
+        max_size: Size { width: auto(), height: max },
+        ..item(auto())
+    };
+    assert_eq!(sizes(absolute.clone(), limited(length(50.0), auto()), px(0.0, 0.0)), [(100.0, 50.0), (100.0, 50.0)]);
+    assert_eq!(sizes(absolute.clone(), limited(auto(), length(30.0)), content()), [(60.0, 30.0), (60.0, 30.0)]);
+    let padding = Rect { left: length(4.0), right: length(4.0), top: length(4.0), bottom: length(4.0) };
+    let padded = Style { box_sizing: BoxSizing::ContentBox, padding, ..limited(length(50.0), auto()) };
+    assert_eq!(sizes(absolute, padded, px(0.0, 0.0)), [(108.0, 58.0), (108.0, 58.0)]);
 }
 
 /// An item of a column whose `width` is a content keyword is as tall as at that width.

@@ -364,8 +364,7 @@ fn item_measure_inputs(
     // Min/max sizes transferred through the aspect ratio are taken into account here
     // https://github.com/w3c/csswg-drafts/issues/10997
     let cross_axis_margin_sum = constants.margin.cross_axis_sum(dir);
-    let transferred_min_size = child.min_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio);
-    let transferred_max_size = child.max_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio);
+    let (transferred_min_size, transferred_max_size) = child.limits_through_ratio();
     let child_min_cross = transferred_min_size.cross(dir).maybe_add(cross_axis_margin_sum);
     let child_max_cross = transferred_max_size.cross(dir).maybe_add(cross_axis_margin_sum);
 

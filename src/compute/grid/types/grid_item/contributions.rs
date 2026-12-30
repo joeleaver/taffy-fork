@@ -618,7 +618,9 @@ impl GridItem {
         // If the item is a compressible replaced element, and has a definite preferred size or maximum size in the
         // relevant axis, the size suggestion is capped by those sizes; for this purpose, any indefinite percentages
         // in these sizes are resolved against zero (and considered definite).
-        if self.is_compressible_replaced {
+        // RINCH (rinch #3944): in the inline axis only, as Chrome 159: a `height: 100%` picture holds its
+        // row at its height where the rows are sized again under a `max-height`.
+        if self.is_compressible_replaced && axis == AbstractAxis::Inline {
             let size = self.size.get(axis).maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis));
             let max_size = self.max_size.get(axis).maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis));
             minimum_contribution = minimum_contribution.maybe_min(size).maybe_min(max_size);

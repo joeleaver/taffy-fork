@@ -319,9 +319,8 @@ fn intrinsic_main_contribution_inputs(
     // RINCH (rinch #3944): a basis of `content` beside a `width` is no measure of the item's
     // contribution either: it neither clamps it nor stands for it.
     let basis_measured_alike = basis_measured_alike && !item.basis_ignores_width(dir);
-    let style_min = item.min_size.main(constants.dir);
+    let (style_min, style_max) = item.main_limits(dir);
     let style_preferred = item.size.main(constants.dir);
-    let style_max = item.max_size.main(constants.dir);
 
     // The spec seems a bit unclear on this point (my initial reading was that the `.maybe_max(style_preferred)` should
     // not be included here), however this matches both Chrome and Firefox as of 9th March 2023.
@@ -422,8 +421,7 @@ fn measured_intrinsic_main_contribution(
     measured_main_size: f32,
 ) -> f32 {
     let dir = constants.dir;
-    let style_min = item.min_size.main(constants.dir);
-    let style_max = item.max_size.main(constants.dir);
+    let (style_min, style_max) = item.main_limits(dir);
 
     // A known cross size is transferred through the item's aspect-ratio
     // and floors the measured content size
@@ -535,7 +533,7 @@ fn fit_content_main_size(
 fn max_content_outer_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
     let dir = constants.dir;
     let padding_border_sum = (item.padding + item.border).main_axis_sum(dir);
-    (item.flex_basis.maybe_min(item.max_size.main(dir)).maybe_max(line_minimum(item, dir))
+    (item.flex_basis.maybe_min(item.main_limits(dir).1).maybe_max(line_minimum(item, dir))
         + item.margin.main_axis_sum(dir))
     .max(padding_border_sum)
 }
@@ -547,12 +545,14 @@ fn hypothetical_outer_main_length(item: &FlexItem, constants: &AlgoConstants) ->
         .max(padding_border_sum)
 }
 
-/// The minimum main size a line holds `item` to. RINCH (rinch #3944): with an aspect ratio, its
-/// automatic minimum too, which can be more than a basis that is its height through the ratio.
+/// The minimum main size a line holds `item` to. RINCH (rinch #3944): in a row, with an aspect
+/// ratio, its automatic minimum too, which can be more than a basis that is its height through the
+/// ratio.
 fn line_minimum(item: &FlexItem, dir: FlexDirection) -> Option<f32> {
+    let minimum = item.main_limits(dir).0;
     if dir.is_row() && item.aspect_ratio.is_some() {
-        Some(item.resolved_minimum_main_size)
+        Some(item.resolved_minimum_main_size.maybe_max(minimum))
     } else {
-        item.min_size.main(dir)
+        minimum
     }
 }

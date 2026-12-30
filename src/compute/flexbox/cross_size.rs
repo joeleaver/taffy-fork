@@ -159,10 +159,9 @@ fn hypothetical_cross_inputs(
 
     // Sizes transferred through the aspect ratio clamp the hypothetical cross size
     // https://github.com/w3c/csswg-drafts/issues/10997
-    let transferred_min_cross =
-        child.min_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio).cross(constants.dir);
-    let transferred_max_cross =
-        child.max_size.maybe_transfer_aspect_ratio(child.preferred_size, child.aspect_ratio).cross(constants.dir);
+    let (transferred_min_size, transferred_max_size) = child.limits_through_ratio();
+    let transferred_min_cross = transferred_min_size.cross(constants.dir);
+    let transferred_max_cross = transferred_max_size.cross(constants.dir);
 
     let child_cross = child
         .size

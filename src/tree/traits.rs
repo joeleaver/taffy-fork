@@ -289,6 +289,13 @@ pub trait LayoutGridContainer: LayoutPartialTree {
     /// Get the child's styles
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_>;
 
+    /// RINCH (rinch #3944): the inline boxes on a box's own lines, which are no children of it here:
+    /// the box, or a leaf in it, measures them itself. Grid layout asks for them to find the items
+    /// whose width depends on their height. None unless the tree says otherwise.
+    fn inline_boxes(&self, _node: NodeId) -> crate::util::sys::Vec<NodeId> {
+        crate::util::sys::Vec::new()
+    }
+
     /// Set the node's detailed grid information
     ///
     /// Implementing this method is optional. Doing so allows you to access details about the the grid such as

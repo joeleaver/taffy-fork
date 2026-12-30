@@ -7,7 +7,7 @@ use crate::tree::{Baselines, Layout, LayoutInput, LayoutOutput, RunMode, SizingM
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId};
 use crate::util::debug::debug_log;
 use crate::util::sys::{f32_max, Vec};
-use crate::util::MaybeResolve;
+use crate::util::{MaybeMath, MaybeResolve};
 use crate::{BoxGenerationMode, Dimension, Direction};
 
 mod absolute;
@@ -175,6 +175,37 @@ impl FlexItem {
         let ratio = self.aspect_ratio?;
         let main = f32_max(main - self.box_sizing_adjustment.main(dir), 0.0);
         Some(if dir.is_row() { main / ratio } else { main * ratio } + self.box_sizing_adjustment.cross(dir))
+    }
+
+    /// RINCH (rinch #3944): the item's min and max main size as they hold its contribution to its
+    /// container's main size. In a row those of its height count through its aspect ratio
+    /// (css-sizing-4 §5.1): Chrome 159 makes an absolute row of an empty
+    /// `aspect-ratio: 16/9; min-height: 50px` item 89 wide.
+    fn main_limits(&self, dir: FlexDirection) -> (Option<f32>, Option<f32>) {
+        if !dir.is_row() || self.aspect_ratio.is_none() {
+            return (self.min_size.main(dir), self.max_size.main(dir));
+        }
+        let (min, max) = self.limits_through_ratio();
+        (min.main(dir), max.main(dir))
+    }
+
+    /// RINCH (rinch #3944): the item's min and max sizes, each axis without one of its own taking the
+    /// other's through the aspect ratio where its preferred size is `auto`
+    /// (see [`Size::maybe_transfer_aspect_ratio`]). The ratio is of the `box-sizing` box
+    /// ([`Self::main_through_ratio`]), and a transferred minimum is no more than the axis's own
+    /// maximum: an `aspect-ratio: 16/9; min-height: 50px; max-width: 60px` item is 60 wide.
+    fn limits_through_ratio(&self) -> (Size<Option<f32>>, Size<Option<f32>>) {
+        let transfer = |limit: Size<Option<f32>>| {
+            let inner = Size {
+                width: limit.width.map(|width| f32_max(width - self.box_sizing_adjustment.width, 0.0)),
+                height: limit.height.map(|height| f32_max(height - self.box_sizing_adjustment.height, 0.0)),
+            };
+            inner
+                .maybe_transfer_aspect_ratio(self.preferred_size, self.aspect_ratio)
+                .maybe_add(self.box_sizing_adjustment)
+        };
+        let min = self.min_size.or(transfer(self.min_size).maybe_min(self.max_size));
+        (min, self.max_size.or(transfer(self.max_size)))
     }
 
     /// RINCH (rinch #3944): whether the item is in a row and has a `width` that its flex base size

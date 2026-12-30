@@ -114,6 +114,12 @@ pub trait CoreStyle {
     fn applies_own_height_limits(&self) -> bool {
         false
     }
+    /// RINCH (rinch #3944): whether the box stretches its children to a height of its own
+    /// ([`ChildStretch`]). Grid layout asks it to find the items whose width depends on their height.
+    #[inline(always)]
+    fn child_stretch(&self) -> ChildStretch {
+        ChildStretch::None
+    }
     /// Which box do size styles apply to
     #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {
@@ -207,6 +213,17 @@ pub trait CoreStyle {
     fn contain(&self) -> Contain {
         Contain::NONE
     }
+}
+
+/// RINCH (rinch #3944): what a box's children with an `auto` height are stretched to
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ChildStretch {
+    /// Nothing: a block, a column or wrapping flex container, a leaf
+    None,
+    /// The height of the box: a flex container of one row
+    Line,
+    /// The height of their rows: a grid
+    Grid,
 }
 
 /// Sets the layout used for the children of this node
@@ -994,6 +1011,16 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
         false
     }
     #[inline(always)]
+    fn child_stretch(&self) -> ChildStretch {
+        match self.display {
+            #[cfg(feature = "flexbox")]
+            Display::Flex if self.flex_direction.is_row() && self.flex_wrap == FlexWrap::NoWrap => ChildStretch::Line,
+            #[cfg(feature = "grid")]
+            Display::Grid => ChildStretch::Grid,
+            _ => ChildStretch::None,
+        }
+    }
+    #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {
         self.box_sizing
     }
@@ -1069,6 +1096,10 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn applies_own_height_limits(&self) -> bool {
         (*self).applies_own_height_limits()
+    }
+    #[inline(always)]
+    fn child_stretch(&self) -> ChildStretch {
+        (*self).child_stretch()
     }
     #[inline(always)]
     fn box_sizing(&self) -> BoxSizing {
