@@ -7,11 +7,11 @@
 //!
 //! The helpers that run once per item are `#[inline]` (rinch #3566): see `compute`'s "stack per
 //! level" note.
-use super::base_size::is_column_table;
+use super::base_size::{content_cross_space, is_column_table, stretched_cross_size};
 use super::{horizontal_cross_less_margins, sum_axis_gaps, AlgoConstants, FlexItem, FlexLine};
 use crate::compute::common::sizing_keyword::{resolve_sizing_keyword, SizingKeywordResolution};
 use crate::geometry::{Line, Size};
-use crate::style::{AlignSelf, AvailableSpace};
+use crate::style::{AlignSelf, AvailableSpace, FlexDirection};
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, SizingMode};
 use crate::util::debug::debug_log;
 use crate::util::sys::{f32_max, f32_min};
@@ -385,6 +385,9 @@ fn intrinsic_main_contribution_inputs(
 
             let mut child_available_space = available_space
                 .with_cross(dir, horizontal_cross_less_margins(constants, cross_axis_available_space, item.margin));
+            if let Some(space) = content_cross_space(constants, child_available_space.cross(dir), item) {
+                child_available_space.set_cross(dir, space);
+            }
             // RINCH (rinch #3944): a `width` that is a content keyword is the item's contribution
             // under either constraint, where a basis of `content` does not hold it to that size.
             if item.basis_ignores_width(dir) {
@@ -399,10 +402,7 @@ fn intrinsic_main_contribution_inputs(
             let child_known_dimensions = {
                 let mut ckd = item.size.with_main(dir, None);
                 if item.align_self == AlignSelf::STRETCH && ckd.cross(dir).is_none() {
-                    ckd.set_cross(
-                        dir,
-                        cross_axis_available_space.into_option().maybe_sub(item.margin.cross_axis_sum(dir)),
-                    );
+                    ckd.set_cross(dir, stretched_cross_size(constants, cross_axis_available_space, item));
                 }
                 ckd
             };
@@ -445,7 +445,10 @@ fn measured_intrinsic_main_contribution(
     // Ultimately, this was not found by reading the spec, but by trial and error fixing tests to align with Webkit/Firefox output.
     // (see the `flex_basis_unconstraint_row` and `flex_basis_uncontraint_column` generated tests which demonstrate this)
     if constants.is_row {
-        content_main_size.maybe_clamp(style_min, style_max)
+        // RINCH (rinch #3944): its automatic minimum is in the contribution too: an `aspect-ratio: 2`
+        // item of 90px content is 80 wide through the ratio in a row 40 tall, and holds the row at 90.
+        let minimum = item.resolved_minimum_main_size + item.margin.main_axis_sum(constants.dir);
+        content_main_size.maybe_clamp(style_min, style_max).max(minimum)
     } else {
         content_main_size.max(item.flex_basis).maybe_clamp(style_min, style_max)
     }
@@ -532,7 +535,7 @@ fn fit_content_main_size(
 fn max_content_outer_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
     let dir = constants.dir;
     let padding_border_sum = (item.padding + item.border).main_axis_sum(dir);
-    (item.flex_basis.maybe_min(item.max_size.main(dir)).maybe_max(item.min_size.main(dir))
+    (item.flex_basis.maybe_min(item.max_size.main(dir)).maybe_max(line_minimum(item, dir))
         + item.margin.main_axis_sum(dir))
     .max(padding_border_sum)
 }
@@ -540,6 +543,16 @@ fn max_content_outer_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
 /// The outer length of `item` at its hypothetical main size, as a line holds it.
 fn hypothetical_outer_main_length(item: &FlexItem, constants: &AlgoConstants) -> f32 {
     let padding_border_sum = (item.padding + item.border).main_axis_sum(constants.dir);
-    (item.flex_basis.maybe_max(item.min_size.main(constants.dir)) + item.margin.main_axis_sum(constants.dir))
+    (item.flex_basis.maybe_max(line_minimum(item, constants.dir)) + item.margin.main_axis_sum(constants.dir))
         .max(padding_border_sum)
+}
+
+/// The minimum main size a line holds `item` to. RINCH (rinch #3944): with an aspect ratio, its
+/// automatic minimum too, which can be more than a basis that is its height through the ratio.
+fn line_minimum(item: &FlexItem, dir: FlexDirection) -> Option<f32> {
+    if dir.is_row() && item.aspect_ratio.is_some() {
+        Some(item.resolved_minimum_main_size)
+    } else {
+        item.min_size.main(dir)
+    }
 }

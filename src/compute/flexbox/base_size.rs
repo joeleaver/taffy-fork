@@ -128,9 +128,21 @@ pub(super) fn determine_flex_base_size(
             // See https://drafts.csswg.org/css-sizing-3/#min-percentage-contribution
             let child_available_space = Size::MIN_CONTENT.with_cross(dir, inputs.measure_cross);
 
+            // RINCH (rinch #3944): the content size suggestion (css-flexbox-1 §4.5) of a box with an
+            // aspect ratio is its content's width, and not the one a height gives it through the
+            // ratio: Chrome 159 makes an `aspect-ratio: 2` item of 330px content in a 40px row 330
+            // wide, or its `width: 100px`. A replaced item has no other content than its picture. A
+            // `width` that is a content keyword is itself the one through the ratio, 80, and so is
+            // the specified size that the minimum does not exceed.
+            let mut known_dimensions = inputs.known_dimensions;
+            let is_width_through_ratio = child.is_replaced || child.size_style.width.is_sizing_keyword();
+            if dir.is_row() && child.aspect_ratio.is_some() && !is_width_through_ratio {
+                known_dimensions.height = None;
+            }
+
             debug_log!("COMPUTE CHILD MIN SIZE:");
             let min_content_main_size =
-                measure_main_size(tree, child, inputs.known_dimensions, &inputs, child_available_space, dir);
+                measure_main_size(tree, child, known_dimensions, &inputs, child_available_space, dir);
             child.resolved_minimum_main_size = automatic_minimum_main_size(dir, child, &inputs, min_content_main_size);
         }
 
@@ -268,6 +280,42 @@ pub(super) fn is_column_table(dir: FlexDirection, child: &FlexItem) -> bool {
     !dir.is_row() && child.resolves_own_height
 }
 
+/// RINCH (rinch #3944): the cross size a stretched item with no cross size of its own is measured
+/// at, before its line has one. In a column that is the width it has room for. In a row it is the
+/// container's height and never the room around the container, which an `auto` height does not
+/// fill: an item with an aspect ratio took its width from that room, and so nothing in an absolute
+/// row in a block that is empty but for it. An item sized by a content keyword is not stretched
+/// (css-flexbox-1 §9.4 step 11 stretches an `auto` cross size).
+pub(super) fn stretched_cross_size(
+    constants: &AlgoConstants,
+    cross_axis_available_space: AvailableSpace,
+    child: &FlexItem,
+) -> Option<f32> {
+    cross_axis_available_space
+        .into_option()
+        .filter(|_| !constants.is_row || constants.node_inner_size.height.is_some())
+        .filter(|_| content_cross_space(constants, cross_axis_available_space, child).is_none())
+        .maybe_sub(child.margin.cross_axis_sum(constants.dir))
+}
+
+/// RINCH (rinch #3944): the space an item of a column whose `width` is a content keyword is measured
+/// in, for it is as tall as at that width: a `width: max-content` grid of 430px content in a 400px
+/// column has the rows it has at 430px. `cross_axis_available_space` is its room.
+pub(super) fn content_cross_space(
+    constants: &AlgoConstants,
+    cross_axis_available_space: AvailableSpace,
+    child: &FlexItem,
+) -> Option<AvailableSpace> {
+    if constants.is_row {
+        return None;
+    }
+    let room = cross_axis_available_space.into_option();
+    match resolve_sizing_keyword(child.size_style.width, room, constants.node_inner_size.width) {
+        Some(SizingKeywordResolution::Measure(available)) => Some(available),
+        _ => None,
+    }
+}
+
 /// The size, available space and known dimensions `child` is measured with, and its sizes
 /// transferred through its aspect ratio.
 #[inline]
@@ -321,8 +369,16 @@ fn item_measure_inputs(
     let child_min_cross = transferred_min_size.cross(dir).maybe_add(cross_axis_margin_sum);
     let child_max_cross = transferred_max_size.cross(dir).maybe_add(cross_axis_margin_sum);
 
+    // RINCH (rinch #3944): a row of `auto` height does not fill the room around it, so its items are
+    // not measured in that room either (nor stretched to it: `stretched_cross_size`)
+    let container_cross_space = if dir.is_row() && constants.node_inner_size.height.is_none() {
+        available_space.height.into_option().map_or(available_space.height, |_| AvailableSpace::MaxContent)
+    } else {
+        available_space.cross(dir)
+    };
+
     // Clamp available space by min- and max- size
-    let cross_axis_available_space: AvailableSpace = match available_space.cross(dir) {
+    let cross_axis_available_space: AvailableSpace = match container_cross_space {
         AvailableSpace::Definite(val) => AvailableSpace::Definite(
             constants
                 .divided_cross_space(cross_axis_parent_size.unwrap_or(val))
@@ -341,6 +397,7 @@ fn item_measure_inputs(
     // RINCH: the width an item of a column is measured in is the room for its border box: its
     // horizontal margins come out of it here, not in the item (rinch #2361).
     let child_measure_cross = horizontal_cross_less_margins(constants, cross_axis_available_space, child.margin);
+    let child_measure_cross = content_cross_space(constants, child_measure_cross, child).unwrap_or(child_measure_cross);
 
     // Known dimensions for child sizing
     let mut child_cross_size_is_definite = child.size.cross(dir).is_some();
@@ -358,7 +415,7 @@ fn item_measure_inputs(
             && !child.margin_is_auto.cross_end(constants.dir)
             && ckd.cross(dir).is_none()
         {
-            ckd.set_cross(dir, cross_axis_available_space.into_option().maybe_sub(child.margin.cross_axis_sum(dir)));
+            ckd.set_cross(dir, stretched_cross_size(constants, cross_axis_available_space, child));
             // The cross size of a stretched item is definite if the container has a definite
             // cross size (https://www.w3.org/TR/css-flexbox-1/#definite-sizes)
             child_cross_size_is_definite =

@@ -324,3 +324,194 @@ fn a_min_height_keyword_does_not_size_the_row() {
     assert_eq!(row(auto()), (-50.0, 100.0));
     assert_eq!(row(Dimension::min_content()), (0.0, 100.0));
 }
+
+/// The tops of `rows` of 40px content in a grid of `grid` in `parent`, each with the minimum `min`.
+fn row_tops(parent: Style, grid: Style, min: Dimension, rows: usize) -> (f32, Vec<f32>) {
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let items: Vec<NodeId> = (0..rows)
+        .map(|_| {
+            let content = tree.new_leaf(Style { size: px(9.0, 40.0), ..Default::default() }).unwrap();
+            let min_size = Size { width: auto(), height: min };
+            tree.new_with_children(Style { display: Display::Block, min_size, ..Default::default() }, &[content])
+                .unwrap()
+        })
+        .collect();
+    let grid = tree.new_with_children(Style { display: Display::Grid, ..grid }, &items).unwrap();
+    let parent = tree.new_with_children(parent, &[grid]).unwrap();
+    tree.compute_layout(parent, Size::MAX_CONTENT).unwrap();
+    let tops = items.iter().map(|item| tree.layout(*item).unwrap().location.y).collect();
+    (tree.layout(grid).unwrap().size.height, tops)
+}
+
+/// A height that is the grid's own content's, held by a `max-height`, is not one its rows are
+/// sized to fit: they overflow it. One from outside the grid is.
+#[test]
+fn rows_are_not_sized_to_fit_a_height_from_their_content() {
+    let max_size = Size { width: auto(), height: length(80.0) };
+    let parent = |display| Style { display, size: px(300.0, 500.0), ..Default::default() };
+    let centred = Style { align_items: Some(AlignItems::CENTER), ..parent(Display::Flex) };
+    let absolute = Style { position: Position::Absolute, max_size, ..Default::default() };
+    let sized =
+        Style { size: Size { width: auto(), height: length(80.0) }, max_size: Size::auto(), ..absolute.clone() };
+    let filled = Style { inset: Rect { top: length(0.0), bottom: length(420.0), ..Rect::auto() }, ..absolute.clone() };
+    for min in [Dimension::fit_content(), zero(), percent(0.2)] {
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            let case = |grid: &Style| row_tops(parent(display), grid.clone(), min, 4);
+            assert_eq!(case(&absolute), (80.0, vec![0.0, 40.0, 80.0, 120.0]), "{display:?}, min {min:?}");
+            assert_eq!(case(&sized), (80.0, vec![0.0, 20.0, 40.0, 60.0]), "{display:?}, min {min:?}");
+            assert_eq!(case(&filled), (80.0, vec![0.0, 20.0, 40.0, 60.0]), "{display:?}, min {min:?}");
+        }
+        let item = Style { max_size, ..Default::default() };
+        assert_eq!(row_tops(centred.clone(), item, min, 4), (80.0, vec![0.0, 40.0, 80.0, 120.0]), "min {min:?}");
+    }
+}
+
+/// Rows are sized with percentages as `auto` until the grid has a height, then all of them again.
+#[test]
+fn auto_rows_fill_what_percentage_rows_leave() {
+    let rows = |rows: Vec<GridTemplateComponent<String>>, height: f32| {
+        let min_size = Size { width: auto(), height: length(height) };
+        let grid = Style { min_size, grid_template_rows: rows, ..Default::default() };
+        row_tops(Style { display: Display::Block, ..Default::default() }, grid, zero(), 3)
+    };
+    assert_eq!(rows(vec![percent(0.1), auto(), percent(0.1)], 600.0), (600.0, vec![0.0, 60.0, 540.0]));
+    assert_eq!(rows(vec![percent(0.1), fr(1.0), percent(0.1)], 600.0), (600.0, vec![0.0, 60.0, 540.0]));
+    assert_eq!(rows(vec![percent(0.1), auto(), percent(0.1)], 0.0), (120.0, vec![0.0, 12.0, 108.0]));
+}
+
+/// `fr` rows are sized again at the grid's final height where that changes them: under a
+/// `max-height` less than the rows, and where the flex factors sum to less than 1.
+#[test]
+fn flexible_rows_fit_the_final_height() {
+    let rows = |rows: Vec<GridTemplateComponent<String>>, max: Dimension, first: f32| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let mut item = |rows: Line<GridPlacement>, column: i16, height: f32| {
+            let content = tree.new_leaf(Style { size: px(9.0, height), ..Default::default() }).unwrap();
+            let min_size = Size { width: auto(), height: zero() };
+            let style = Style { display: Display::Block, min_size, grid_row: rows, ..Default::default() };
+            tree.new_with_children(Style { grid_column: line(column), ..style }, &[content]).unwrap()
+        };
+        let sidebar = Line { start: line(1), end: line(3) };
+        let items = [item(sidebar, 1, 120.0), item(line(1), 2, first), item(line(2), 2, 0.0)];
+        let max_size = Size { width: auto(), height: max };
+        let grid = Style { display: Display::Grid, max_size, grid_template_rows: rows, ..Default::default() };
+        let grid = tree.new_with_children(grid, &items).unwrap();
+        let parent = Style { display: Display::Block, size: px(300.0, 500.0), ..Default::default() };
+        let parent = tree.new_with_children(parent, &[grid]).unwrap();
+        tree.compute_layout(parent, Size::MAX_CONTENT).unwrap();
+        [items[1], items[2]].map(|item| tree.unrounded_layout(item).size.height)
+    };
+    let eighty = || Dimension::from_length(80.0);
+    assert_eq!(rows(vec![auto(), fr(1.0)], eighty(), 50.0), [50.0, 30.0]);
+    assert_eq!(rows(vec![length(30.0), fr(1.0)], eighty(), 0.0), [30.0, 50.0]);
+    assert_eq!(rows(vec![auto(), fr(1.0)], auto(), 50.0), [50.0, 70.0]);
+    assert_eq!(rows(vec![auto(), fr(0.5)], auto(), 50.0), [67.5, 17.5]);
+    assert_eq!(rows(vec![auto(), fr(0.5)], eighty(), 50.0), [65.0, 15.0]);
+}
+
+/// The height an absolute box has through its `aspect-ratio` is one its children's percentages
+/// resolve against, its `max-height` and `min-height` in it.
+#[test]
+fn an_absolute_boxs_ratio_height_is_definite() {
+    let case = |min: Dimension, max: Dimension| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let half = Style { size: Size { width: auto(), height: percent(0.5) }, ..Default::default() };
+        let half = tree.new_leaf(Style { display: Display::Block, ..half }).unwrap();
+        let style = Style { position: Position::Absolute, aspect_ratio: Some(2.0), ..Default::default() };
+        let style = Style { display: Display::Block, size: Size { width: length(200.0), height: auto() }, ..style };
+        let min_size = Size { width: auto(), height: min };
+        let max_size = Size { width: auto(), height: max };
+        let absolute = tree.new_with_children(Style { min_size, max_size, ..style }, &[half]).unwrap();
+        let parent = Style { display: Display::Block, size: px(400.0, 400.0), ..Default::default() };
+        let parent = tree.new_with_children(parent, &[absolute]).unwrap();
+        tree.compute_layout(parent, Size::MAX_CONTENT).unwrap();
+        (tree.layout(absolute).unwrap().size.height, tree.layout(half).unwrap().size.height)
+    };
+    assert_eq!(case(auto(), auto()), (100.0, 50.0));
+    assert_eq!(case(auto(), length(60.0)), (60.0, 30.0));
+    assert_eq!(case(length(160.0), auto()), (160.0, 80.0));
+}
+
+/// An item with an `aspect-ratio` takes no width through it from the room around a row that has
+/// no height yet, and is no narrower than its content where the row has one.
+#[test]
+fn a_ratio_items_width_is_not_from_the_room_around_the_row() {
+    let absolute = Style { display: Display::Flex, position: Position::Absolute, ..Default::default() };
+    let item = |width: Dimension| Style {
+        display: Display::Block,
+        aspect_ratio: Some(2.0),
+        flex_basis: Dimension::content(),
+        size: Size { width, height: auto() },
+        ..Default::default()
+    };
+    let low = Style { size: Size { width: auto(), height: length(40.0) }, ..absolute.clone() };
+    let content = || px(90.0, 20.0);
+    assert_eq!(sizes(absolute.clone(), item(auto()), content()), [(90.0, 45.0), (90.0, 45.0)]);
+    assert_eq!(sizes(absolute, item(length(100.0)), content()), [(100.0, 45.0), (90.0, 45.0)]);
+    assert_eq!(sizes(low.clone(), item(auto()), content()), [(90.0, 40.0), (90.0, 40.0)]);
+    assert_eq!(sizes(low, item(length(100.0)), content()), [(100.0, 40.0), (90.0, 40.0)]);
+}
+
+/// An item of a column whose `width` is a content keyword is as tall as at that width.
+#[test]
+fn a_column_measures_an_items_height_at_its_keyword_width() {
+    let height = |width: Dimension| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let box_ = Style { size: px(150.0, 20.0), flex_shrink: 0.0, ..Default::default() };
+        let boxes = [0; 3].map(|_| tree.new_leaf(box_.clone()).unwrap());
+        let size = Size { width, height: auto() };
+        let item = Style { display: Display::Flex, flex_wrap: FlexWrap::Wrap, size, ..Default::default() };
+        let item = tree.new_with_children(item, &boxes).unwrap();
+        let size = Size { width: length(400.0), height: auto() };
+        let column =
+            Style { display: Display::Flex, flex_direction: FlexDirection::Column, size, ..Default::default() };
+        let column = tree.new_with_children(column, &[item]).unwrap();
+        tree.compute_layout(column, Size::MAX_CONTENT).unwrap();
+        let size = tree.layout(item).unwrap().size;
+        (size.width, size.height)
+    };
+    assert_eq!(height(Dimension::max_content()), (450.0, 20.0));
+    assert_eq!(height(Dimension::min_content()), (150.0, 60.0));
+    assert_eq!(height(Dimension::fit_content()), (400.0, 40.0));
+    assert_eq!(height(auto()), (400.0, 40.0));
+}
+
+/// The tracks of a grid at its min- or max-content width take an item's minimum contribution, and
+/// at its max-content width grow to their limits: Chrome 159 has no "limited" contributions there.
+#[test]
+fn a_min_width_of_zero_holds_no_track_of_a_content_sized_grid() {
+    let widths = |width: Dimension, columns: Vec<GridTemplateComponent<String>>, span: u16, min: Dimension| {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let content = tree.new_leaf(Style { size: px(100.0, 30.0), ..Default::default() }).unwrap();
+        let min_size = Size { width: min, height: auto() };
+        let grid_column = Line { start: line(1), end: taffy::prelude::span(span) };
+        let item = Style { display: Display::Block, min_size, grid_column, ..Default::default() };
+        let item = tree.new_with_children(item, &[content]).unwrap();
+        let marks = [1, 2].map(|column| {
+            let style = Style { grid_row: line(2), grid_column: line(column), ..Default::default() };
+            tree.new_leaf(style).unwrap()
+        });
+        let size = Size { width, height: auto() };
+        let grid = Style { display: Display::Grid, size, grid_template_columns: columns, ..Default::default() };
+        let grid = tree.new_with_children(grid, &[item, marks[0], marks[1]]).unwrap();
+        let parent = Style { display: Display::Block, size: px(600.0, 500.0), ..Default::default() };
+        let parent = tree.new_with_children(parent, &[grid]).unwrap();
+        tree.compute_layout(parent, Size::MAX_CONTENT).unwrap();
+        marks.map(|mark| tree.layout(mark).unwrap().size.width)
+    };
+    let twenty = || length(20.0);
+    let sixty = || minmax(length(20.0), length(60.0));
+    for span in [1, 2] {
+        let min = Dimension::min_content();
+        assert_eq!(widths(min, vec![auto(), twenty()], span, zero()), [0.0, 20.0], "span {span}");
+        let max = Dimension::max_content();
+        assert_eq!(widths(max, vec![fit_content(length(40.0)), twenty()], span, zero()), [40.0, 20.0], "span {span}");
+    }
+    let min = Dimension::min_content();
+    assert_eq!(widths(min, vec![auto(), twenty()], 2, length(30.0)), [10.0, 20.0]);
+    assert_eq!(widths(min, vec![auto(), twenty()], 2, auto()), [80.0, 20.0]);
+    let max = Dimension::max_content();
+    assert_eq!(widths(max, vec![auto(), twenty()], 2, zero()), [80.0, 20.0]);
+    assert_eq!(widths(max, vec![fit_content(length(40.0)), sixty()], 2, zero()), [40.0, 60.0]);
+    assert_eq!(widths(max, vec![fit_content(length(40.0)), sixty()], 2, auto()), [80.0, 60.0]);
+}

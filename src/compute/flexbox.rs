@@ -60,6 +60,8 @@ struct FlexItem {
     /// The raw size style of this item. Used to detect and resolve sizing
     /// keywords (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, and `stretch`)
     size_style: Size<Dimension>,
+    /// RINCH: whether the item is a compressible replaced element (a picture)
+    is_replaced: bool,
     /// RINCH: whether the item is a compressible replaced element in the horizontal axis: a
     /// replaced element whose `width` or `max-width` is a percentage (css-sizing-3 §5.2.2)
     is_compressible: bool,

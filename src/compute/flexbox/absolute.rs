@@ -14,7 +14,8 @@ use crate::compute::common::alignment::resolve_self_alignment_safety;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{
-    has_min_max_keyword, resolve_absolute_min_max_keywords, resolve_absolute_sizing_keywords, stretch_height_limits,
+    absolute_height_is_definite, has_min_max_keyword, resolve_absolute_min_max_keywords,
+    resolve_absolute_sizing_keywords, stretch_height_limits,
 };
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{AlignSelf, AvailableSpace, Contain, CoreStyle, FlexboxItemStyle, Overflow, Position};
@@ -138,6 +139,7 @@ pub(super) fn perform_absolute_layout_on_absolute_children(
             SizingMode::ContentSize,
             Line::FALSE,
             height_is_outer,
+            absolute_height_is_definite(item.known_dimensions.height, item.size_style.height, item.resolves_own_height),
         );
 
         place_absolute_child(

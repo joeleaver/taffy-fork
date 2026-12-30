@@ -568,8 +568,11 @@ impl GridItem {
                     .then(|| padding_border_size.get(axis))
             })
             .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size());
+        // RINCH (rinch #3944): whatever its minimum is, a box is never smaller than its padding and
+        // border: an empty `overflow: hidden` item with 8px of padding makes its `auto` row 16.
+        let padding_border = padding_border_size.get(axis);
         if explicit.is_some() {
-            return explicit;
+            return explicit.maybe_max(padding_border);
         }
 
         // Automatic minimum size. See https://www.w3.org/TR/css-grid-1/#min-size-auto
@@ -598,7 +601,7 @@ impl GridItem {
         if use_content_based_minimum {
             None
         } else {
-            Some(0.0)
+            Some(padding_border)
         }
     }
 

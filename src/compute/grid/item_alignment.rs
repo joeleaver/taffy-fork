@@ -8,7 +8,8 @@ use super::alignment::align_item_within_area;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::compute_scrollable_overflow_contribution;
 use crate::compute::common::sizing_keyword::{
-    has_min_max_keyword, resolve_sizing_keyword, stretch_height_limits, SizingKeywordResolution,
+    absolute_height_is_definite, has_min_max_keyword, resolve_sizing_keyword, stretch_height_limits,
+    SizingKeywordResolution,
 };
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow, Position};
@@ -225,7 +226,9 @@ pub(super) fn align_and_position_item(
         Size { width, height }
     };
 
-    let layout_output = lay_out_item(tree, node, size, &item, height_is_outer);
+    let height_is_definite = item.position != Position::Absolute
+        || absolute_height_is_definite(height, item.height_style, item.resolves_own_height);
+    let layout_output = lay_out_item(tree, node, size, &item, height_is_outer, height_is_definite);
 
     // Resolve final size
     let Size { mut width, mut height } = size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size);
@@ -292,6 +295,8 @@ struct GridItemSizing {
     border: Rect<f32>,
     /// The item's size from its style
     inherent_size: Size<Option<f32>>,
+    /// The item's `height`
+    height_style: Dimension,
     /// The item's min size
     min_size: Size<Option<f32>>,
     /// The item's max size
@@ -499,6 +504,7 @@ fn resolve_grid_item(
         padding,
         border,
         inherent_size,
+        height_style: size_style.height,
         min_size,
         max_size,
         min_max_style,
@@ -662,6 +668,7 @@ fn lay_out_item(
     size: Size<Option<f32>>,
     item: &GridItemSizing,
     height_is_outer: bool,
+    height_is_definite: bool,
 ) -> LayoutOutput {
     tree.perform_child_layout_with_outer_height(
         node,
@@ -671,5 +678,6 @@ fn lay_out_item(
         SizingMode::InherentSize,
         Line::FALSE,
         height_is_outer,
+        height_is_definite,
     )
 }

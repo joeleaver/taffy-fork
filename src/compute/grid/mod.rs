@@ -20,6 +20,7 @@ pub use types::{GridLineNames, GridLineNamesIter};
 
 mod alignment;
 mod container;
+mod container_size;
 mod explicit_grid;
 mod implicit_grid;
 mod item_alignment;
@@ -60,7 +61,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     let initial_row_sum = passes::size_rows_initially(tree, grid, &table_height);
 
     // 6. Compute container size
-    let mut container = container::container_size(grid, &inputs, initial_column_sum, initial_row_sum);
+    let mut container = container_size::container_size(grid, &inputs, initial_column_sum, initial_row_sum);
 
     // If only the container's size has been requested
     if inputs.run_mode == RunMode::ComputeSize {
@@ -68,10 +69,11 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     }
 
     // 7. Resolve percentage track base sizes
-    container::resolve_percentage_track_base_sizes(tree, grid, &container);
+    container_size::resolve_percentage_track_base_sizes(tree, grid, &container);
 
     let reruns = passes::rerun_track_sizing(tree, grid, &inputs, &table_height);
-    container::update_container_size(grid, &mut container, &reruns);
+    container_size::update_container_size(grid, &mut container, &reruns);
+    passes::size_rows_at_final_height(tree, grid, &container, &table_height);
 
     // If only the container's size has been requested
     if inputs.run_mode == RunMode::ComputeSize {
@@ -79,7 +81,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     }
 
     // 8. Track Alignment
-    container::align_grid_tracks(grid, &container);
+    container_size::align_grid_tracks(grid, &container);
 
     // 9. Size, Align, and Position Grid Items
     item_layout::position_children(tree, node, grid, &container)

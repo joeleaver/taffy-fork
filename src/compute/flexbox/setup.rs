@@ -195,6 +195,7 @@ pub(super) fn generate_anonymous_flex_items(
                 preferred_size,
                 basis_is_content,
                 size_style: child_style.size(),
+                is_replaced: child_style.is_compressible_replaced(),
                 is_compressible: child_style.is_compressible_replaced() && {
                     let percent = |raw: crate::CompactLength| raw.tag() == crate::CompactLength::PERCENT_TAG;
                     percent(child_style.size().width.into_raw()) || percent(child_style.max_size().width.into_raw())

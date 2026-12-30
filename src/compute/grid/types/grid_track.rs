@@ -152,7 +152,14 @@ impl GridTrack {
     /// RINCH (rinch #3944): plan to raise the growth limit by `increase`, or to it where the limit is
     /// infinite. An item that contributes nothing plans zero, and that too makes the limit finite: a
     /// track of empty items has no room to grow (css-grid-1 §11.5 and §11.5.1).
-    pub fn plan_growth_limit_increase(&mut self, increase: f32) {
+    ///
+    /// A table's column (`is_table_column`) is no such track: an empty cell, whatever it spans, says
+    /// nothing of its columns' widths, and the empty ones take the space of a cell over them and a
+    /// column of a set width (Chrome 159).
+    pub fn plan_growth_limit_increase(&mut self, increase: f32, is_table_column: bool) {
+        if is_table_column && increase <= 0.0 {
+            return;
+        }
         self.growth_limit_planned_increase = f32_max(self.growth_limit_planned_increase, increase);
         self.growth_limit_is_planned = true;
     }

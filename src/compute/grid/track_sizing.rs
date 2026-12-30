@@ -168,17 +168,6 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
         return;
     }
 
-    // RINCH (rinch #3944): whether the container is sized under a min- or max-content constraint is
-    // a question about its width alone. A height that comes from the content is no such constraint:
-    // the rows are then sized once, with indefinite free space (css-grid-1 §11.1), so their items
-    // count with their minimum contributions, not their limited min- and max-content ones. Chrome
-    // 159 gives an item spanning a `1fr` and a `40px` row an automatic minimum of 0, so that the
-    // `1fr` row can be made as short as a `max-height` says.
-    let sizing_constraint = match axis {
-        AbstractAxis::Inline => Some(available_grid_space.width).filter(|space| !space.is_definite()),
-        AbstractAxis::Block => None,
-    };
-
     // 11.5 Resolve Intrinsic Track Sizes
     resolve_intrinsic_track_sizes(
         tree,
@@ -186,7 +175,6 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
         axis_tracks,
         other_axis_tracks,
         items,
-        sizing_constraint,
         inner_node_size,
         get_track_size_estimate,
         proportional_column_sizing,
@@ -226,7 +214,9 @@ fn prepare_track_sizing<Tree: LayoutPartialTree>(
 ) -> bool {
     // 11.4 Initialise Track sizes
     // Initialize each track’s base size and growth limit.
-    let percentage_basis = inner_node_size.get(axis).or(axis_min_size);
+    // RINCH (rinch #3944): a percentage row in a grid with no definite height is `auto` until the
+    // height is known, whatever its min height is (css-grid-1 §7.2.1).
+    let percentage_basis = inner_node_size.get(axis).or(axis_min_size.filter(|_| axis == AbstractAxis::Inline));
     initialize_track_sizes(tree, axis_tracks, percentage_basis);
 
     // 11.5.1 Shim item baselines

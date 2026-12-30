@@ -191,13 +191,14 @@ pub(super) fn distribute_item_space_to_base_size(
             // When accommodating minimum contributions or accommodating min-content contributions:
             //   - any affected track that happens to also have an intrinsic max track sizing function;
             // When accommodating max-content contributions:
-            //   - any affected track that happens to also have a max-content max track sizing function
+            //   - any affected track that happens to also have a max-content max track sizing function, as `auto` is
+            //     (css-grid-1 §7.2)
             let mut filter = match intrinsic_contribution_type {
                 IntrinsicContributionType::Minimum => {
                     (|track: &GridTrack| track.max_track_sizing_function.is_intrinsic()) as fn(&GridTrack) -> bool
                 }
                 IntrinsicContributionType::Maximum => {
-                    (|track: &GridTrack| track.max_track_sizing_function.is_max_or_fit_content())
+                    (|track: &GridTrack| track.max_track_sizing_function.is_max_content_alike())
                         as fn(&GridTrack) -> bool
                 }
             };
@@ -248,7 +249,7 @@ pub(super) fn distribute_item_space_to_growth_limit(
     tracks: &mut [GridTrack],
     track_is_affected: impl Fn(&GridTrack) -> bool,
     axis_inner_node_size: Option<f32>,
-    in_proportion: bool,
+    is_table_column: bool,
 ) {
     // Skip this distribution if there are no affected tracks to distribute space to. An item that has
     // no space to distribute still makes their infinite growth limits finite.
@@ -279,7 +280,7 @@ pub(super) fn distribute_item_space_to_growth_limit(
     // 3. Distribute space beyond limits
     // If space remains after all tracks are frozen, unfreeze and continue to distribute space to the item-incurred increase
     // ...when handling any intrinsic growth limit: all affected tracks.
-    let in_proportion = in_proportion
+    let in_proportion = is_table_column
         && tracks.iter().filter(|track| track_is_affected(track)).map(growth_limit_or_base_size).sum::<f32>() > 0.0;
     distribute_space_up_to_limits(
         extra_space,
@@ -293,7 +294,7 @@ pub(super) fn distribute_item_space_to_growth_limit(
     // 4. For each affected track, if the track’s item-incurred increase is larger than the track’s planned increase
     // set the track’s planned increase to that value.
     for track in tracks.iter_mut().filter(|track| track_is_affected(track)) {
-        track.plan_growth_limit_increase(track.item_incurred_increase);
+        track.plan_growth_limit_increase(track.item_incurred_increase, is_table_column);
 
         // Reset the item_incurresed increase ready for the next space distribution
         track.item_incurred_increase = 0.0;
