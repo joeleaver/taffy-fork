@@ -50,7 +50,6 @@ fn calculate_flex_item(
 #[inline]
 fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> LayoutInput {
     let container_size = constants.container_size;
-    let node_inner_size = constants.node_inner_size;
     let item_known_dimension_definiteness = item_known_dimension_definiteness(constants, item);
     LayoutInput {
         run_mode: RunMode::PerformLayout,
@@ -58,7 +57,7 @@ fn final_item_layout_input(constants: &AlgoConstants, item: &FlexItem) -> Layout
         axis: RequestedAxis::Both,
         known_dimensions: item.target_size.map(|s| s.into()),
         known_dimensions_are_definite: item_known_dimension_definiteness,
-        parent_size: node_inner_size,
+        parent_size: constants.parent_size_of(item),
         available_space: container_size.map(|s| s.into()),
         vertical_margins_are_collapsible: Line::FALSE,
         // RINCH: a table's main size in a column is always its wrapper's (rinch #3869)

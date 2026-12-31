@@ -16,7 +16,7 @@ use crate::geometry::{InBothAbsAxis, Line, Rect, Size};
 use crate::style::{Position, TableRows};
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{Baselines, Layout, LayoutOutput, LayoutPartialTreeExt, NodeId, SizingMode};
-use crate::util::sys::f32_min;
+use crate::util::sys::{f32_max, f32_min};
 use crate::{BoxGenerationMode, CoreStyle, GridItemStyle, LayoutGridContainer};
 
 /// Step 9: size, align and position the grid's items, and its hidden and absolutely positioned
@@ -63,8 +63,7 @@ pub(super) fn position_children<Tree: LayoutGridContainer>(
                 columns[item.column_indexes.end as usize].offset
             },
         };
-        #[cfg_attr(not(feature = "content_size"), allow(unused_variables))]
-        let (overflow_contribution, y_position, height) = align_and_position_item(
+        let placed = align_and_position_item(
             tree,
             item.node,
             index as u32,
@@ -77,12 +76,16 @@ pub(super) fn position_children<Tree: LayoutGridContainer>(
             #[cfg(feature = "content_size")]
             is_scroll_container,
         );
-        item.y_position = y_position;
-        item.height = height;
+        item.y_position = placed.y;
+        item.height = placed.height;
+        if item.table_row_baseline {
+            item.baseline = placed.first_baseline;
+        }
+        item.bottom_inset = placed.bottom_inset;
 
         #[cfg(feature = "content_size")]
         {
-            item_overflow_rect = item_overflow_rect.union(overflow_contribution);
+            item_overflow_rect = item_overflow_rect.union(placed.overflow);
         }
     }
 
@@ -109,7 +112,7 @@ pub(super) fn position_children<Tree: LayoutGridContainer>(
             OutOfFlowChild::Absolute(grid_area) => {
                 // TODO: Baseline alignment support for absolutely positioned items (should check if is actually specified)
                 #[cfg_attr(not(feature = "content_size"), allow(unused_variables))]
-                let (overflow_contribution, _, _) = align_and_position_item(
+                let placed = align_and_position_item(
                     tree,
                     child,
                     order,
@@ -124,7 +127,7 @@ pub(super) fn position_children<Tree: LayoutGridContainer>(
                 );
                 #[cfg(feature = "content_size")]
                 {
-                    absolute_overflow_rect = absolute_overflow_rect.union(overflow_contribution);
+                    absolute_overflow_rect = absolute_overflow_rect.union(placed.overflow);
                 }
 
                 order += 1;
@@ -288,6 +291,9 @@ fn grid_output<Tree: LayoutGridContainer>(
     #[cfg(feature = "content_size")]
     let Grid { direction, padding, is_scroll_container, .. } = *grid;
     let contain = grid.contain;
+    let table_baseline = grid.table_rows.as_ref().and_then(|table| {
+        table_first_baseline(table, &grid.items, &grid.rows, grid.final_row_counts.negative_implicit as usize)
+    });
 
     #[cfg(feature = "detailed_layout_info")]
     {
@@ -344,8 +350,8 @@ fn grid_output<Tree: LayoutGridContainer>(
     // Layout containment suppresses the box's baseline for baseline-alignment purposes
     let grid_container_baseline: Option<f32> = if contain.suppresses_baseline() {
         None
-    } else if let Some(table) = &grid.table_rows {
-        table_first_baseline(table, items)
+    } else if grid.table_rows.is_some() {
+        table_baseline
     } else {
         // Sort items by row start position so that we can iterate items in groups which are in the same row
         items.sort_by_key(|item| item.row_indexes.start);
@@ -388,16 +394,35 @@ fn grid_output<Tree: LayoutGridContainer>(
     )
 }
 
-/// RINCH (rinch #3857): a table's first baseline: the bottom of its first row, below which a cell
-/// spanning several rows reaches. Its captions, above or below its table box, are passed over: a table
-/// of `height: 150px` under a 20px caption has it at 170, over a 26px one at 150. One with captions
-/// alone has none, and takes its wrapper's bottom (all Chrome 159's).
+/// RINCH (rinch #3857): a table's first baseline: its first row's, its captions, above or below its
+/// table box, passed over. A row has the baseline its cells are aligned on, the lowest of theirs
+/// ([`crate::Style::table_row_baseline`]), or else the bottom of its cells' content: the row's own less
+/// the smallest bottom padding and border of its cells. One without a cell has its top, whatever its
+/// height (rinch #3970): under a 20px caption it is at 20. A table of captions alone has none, and takes its wrapper's bottom (all Chrome 159's).
 ///
-/// The line of a cell aligned on its row's baseline ([`crate::Style::table_row_baseline`]) is not
-/// taken, as it was not.
+/// `negative_implicit` is the number of row tracks before the first grid line.
 #[inline(never)]
-fn table_first_baseline(table: &TableRows, items: &[GridItem]) -> Option<f32> {
-    let rows = || items.iter().filter(|item| !table.is_caption(item.row.start.0));
-    let first_row = rows().map(|item| item.row.start).min()?;
-    rows().filter(|item| item.row.start == first_row).map(|item| item.y_position + item.height).reduce(f32_min)
+fn table_first_baseline(
+    table: &TableRows,
+    items: &[GridItem],
+    rows: &[GridTrack],
+    negative_implicit: usize,
+) -> Option<f32> {
+    // Track `2k + 1` is row `k`
+    let (first_row, track) = rows
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .enumerate()
+        .map(|(k, track)| (k as i16 - negative_implicit as i16, track))
+        .find(|(row, _)| !table.is_caption(*row))?;
+    let cells = || items.iter().filter(|item| item.row.start.0 == first_row);
+    let Some(bottom_inset) = cells().map(|item| item.bottom_inset).reduce(f32_min) else {
+        return Some(track.offset);
+    };
+    cells()
+        .filter(|item| item.table_row_baseline)
+        .filter_map(|item| Some(item.y_position + item.baseline?))
+        .reduce(f32_max)
+        .or(Some(track.offset + f32_max(track.base_size - bottom_inset, 0.0)))
 }

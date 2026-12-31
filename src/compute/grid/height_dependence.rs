@@ -20,16 +20,18 @@ use crate::tree::{LayoutInput, LayoutPartialTreeExt, NodeId, RequestedAxis, RunM
 use crate::{BoxGenerationMode, CompactLength, CoreStyle, GridContainerStyle, GridItemStyle, LayoutGridContainer};
 
 /// Whether the width of any item, as measured for the grid's columns, depends on the height of its
-/// row
+/// row. `width_is_known`: whether the grid's width is, and not what is being measured, when a flexible
+/// column is as wide as what is in it.
 #[inline(never)]
 pub(super) fn any_item_width_depends_on_row<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     grid: &Grid<Tree::CustomIdent>,
+    width_is_known: bool,
 ) -> bool {
     grid.items.iter().any(|item| {
         // The height of a row of a fixed size was known when the item was measured
         spans_unfixed_track(tree, item, &grid.rows, AbstractAxis::Block)
-            && columns_measure_item(item, &grid.columns)
+            && (columns_measure_item(item, &grid.columns) || (!width_is_known && item.crosses_flexible_column))
             && width_depends_on_height(tree, item.node, item.align_self == AlignSelf::STRETCH)
     })
 }

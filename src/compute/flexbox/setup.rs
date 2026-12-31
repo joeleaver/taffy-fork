@@ -136,6 +136,11 @@ pub(super) fn compute_constants(
         known_main_size_is_definite,
         has_definite_main_size,
         has_definite_cross_size,
+        item_parent_size: if is_row && !has_definite_cross_size {
+            Size { height: None, ..node_inner_size }
+        } else {
+            node_inner_size
+        },
         cross_axis_available_space_is_definite,
         container_size,
         inner_container_size,
@@ -157,9 +162,9 @@ pub(super) fn generate_anonymous_flex_items(
     // is definite. A known main size which is derived from the container's own content is treated
     // as indefinite here.
     let percent_resolution_size = if constants.known_main_size_is_definite {
-        constants.node_inner_size
+        constants.item_parent_size
     } else {
-        constants.node_inner_size.with_main(constants.dir, None)
+        constants.item_parent_size.with_main(constants.dir, None)
     };
 
     tree.child_ids(node)

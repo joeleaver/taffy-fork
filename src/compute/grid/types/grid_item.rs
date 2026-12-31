@@ -96,6 +96,8 @@ pub(in super::super) struct GridItem {
 
     /// Final y position. Used to compute baseline alignment for the container.
     pub y_position: f32,
+    /// RINCH (rinch #3970): the item's bottom padding and border, for a table's first baseline
+    pub bottom_inset: f32,
     /// Final height. Used to compute baseline alignment for the container.
     pub height: f32,
 }
@@ -147,6 +149,7 @@ impl GridItem {
             max_content_contribution_cache: Size::NONE,
             minimum_contribution_cache: Size::NONE,
             y_position: 0.0,
+            bottom_inset: 0.0,
             height: 0.0,
         }
     }

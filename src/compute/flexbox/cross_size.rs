@@ -118,14 +118,15 @@ fn resolve_cross_min_max_keywords(
         width: AvailableSpace::Definite(child.target_size.width),
         height: available_space.height.map_definite_value(|val| constants.divided_cross_space(val)),
     };
+    let (node, parent_size) = (child.node, constants.item_parent_size);
     let resolve = |tree: &mut _, style| {
         resolve_min_max_keyword(
             tree,
-            child.node,
+            node,
             style,
             AbsoluteAxis::Vertical,
             known_dimensions,
-            constants.node_inner_size,
+            parent_size,
             available_space,
             stretch,
         )
@@ -189,7 +190,7 @@ fn hypothetical_cross_inputs(
     let child_available_cross = match resolve_sizing_keyword(
         child.size_style.cross(constants.dir),
         cross_stretch_size,
-        constants.node_inner_size.cross(constants.dir),
+        constants.item_parent_size.cross(constants.dir),
     ) {
         Some(SizingKeywordResolution::Measure(available)) => available,
         _ => child_available_cross,
@@ -240,7 +241,7 @@ fn hypothetical_cross_layout_input(
             height: if constants.is_row { child_cross } else { child.target_size.height.into() },
         },
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.node_inner_size,
+        parent_size: constants.parent_size_of(child),
         available_space: Size {
             width: if constants.is_row { inputs.known_main } else { inputs.available_cross },
             height: if constants.is_row { inputs.available_cross } else { inputs.known_main },
@@ -294,7 +295,7 @@ fn columns_minimum_width(
     tree.measure_child_size(
         child.node,
         Size::NONE,
-        constants.node_inner_size,
+        constants.item_parent_size,
         Size { width: AvailableSpace::MinContent, height: known_main },
         SizingMode::ContentSize,
         crate::AbsoluteAxis::Horizontal,
@@ -373,7 +374,7 @@ fn baseline_layout_input(
             },
         },
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.node_inner_size,
+        parent_size: constants.parent_size_of(child),
         available_space: Size {
             width: if constants.is_row {
                 constants.container_size.width.into()
@@ -600,11 +601,31 @@ pub(super) fn determine_used_cross_size(
                 },
             );
 
+            if child.min_max_keywords && constants.is_row && constants.node_inner_size.height.is_none() {
+                floor_by_stretched_line(tree, child, line_cross_size);
+            }
+
             child.outer_target_size.set_cross(
                 constants.dir,
                 child.target_size.cross(constants.dir) + child.margin.cross_axis_sum(constants.dir),
             );
         }
+    }
+}
+
+/// RINCH (rinch #3970): in a row with no height of its own a `min-height: stretch` has nothing to
+/// resolve against until its line has a height. It is then the line's, less the item's margins,
+/// whatever the item's `height`, `max-height` and alignment (Chrome 159). The line does not grow for it.
+#[inline(never)]
+fn floor_by_stretched_line(tree: &impl LayoutFlexboxContainer, child: &mut FlexItem, line_cross_size: f32) {
+    if !tree.get_flexbox_child_style(child.node).min_size().height.is_stretch() {
+        return;
+    }
+    let stretched = line_cross_size - child.margin.vertical_axis_sum();
+    if child.target_size.height < stretched {
+        child.target_size.height = stretched;
+        // A table takes it as its wrapper's height, captions included
+        child.cross_is_outer = true;
     }
 }
 

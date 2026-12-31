@@ -21,6 +21,21 @@ use crate::Contain;
 use crate::{AbsoluteAxis, BoxSizing, Dimension, Direction, LayoutGridContainer};
 use min_max_keywords::{resolve_height_keywords, resolve_width_keywords};
 
+/// Where [`align_and_position_item`] put an item
+pub(super) struct PlacedItem {
+    /// What the item adds to the container's scrollable overflow
+    #[cfg(feature = "content_size")]
+    pub(super) overflow: Rect<f32>,
+    /// The top of its border box
+    pub(super) y: f32,
+    /// The height of its border box
+    pub(super) height: f32,
+    /// RINCH (rinch #3970): its first baseline from its top, if it has one
+    pub(super) first_baseline: Option<f32>,
+    /// RINCH (rinch #3970): its bottom padding and border
+    pub(super) bottom_inset: f32,
+}
+
 /// Align and size a grid item into it's final position
 #[allow(clippy::too_many_arguments)]
 pub(super) fn align_and_position_item(
@@ -34,7 +49,7 @@ pub(super) fn align_and_position_item(
     container_border_box_width: f32,
     container_border: Rect<f32>,
     #[cfg(feature = "content_size")] container_is_scroll_container: bool,
-) -> (Rect<f32>, f32, f32) {
+) -> PlacedItem {
     // RINCH (#3177): this lays the item out, so it is on the recursion path: what is found from
     // the item's style before is in [`resolve_grid_item`], and its placement after in
     // [`place_grid_item`], and each measurement of the item is in its own function.
@@ -102,8 +117,8 @@ pub(super) fn align_and_position_item(
     });
 
     // Reapply aspect ratio after stretch and absolute position width adjustments
-    let Size { width, height } =
-        Size { width, height: item.inherent_size.height }.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let Size { width, height } = Size { width, height: item.inherent_size.height }
+        .maybe_apply_box_sizing_aspect_ratio(item.aspect_ratio, item.box_sizing_adjustment);
 
     // RINCH: a table's height from anything but its own `height` is imposed from outside the box
     // ([`LayoutInput::known_height_is_outer`]; a table's wrapper, rinch #2596): the stretch
@@ -155,7 +170,8 @@ pub(super) fn align_and_position_item(
         None
     });
     // Reapply aspect ratio after stretch and absolute position height adjustments
-    let Size { width, height } = Size { width, height }.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let Size { width, height } =
+        Size { width, height }.maybe_apply_box_sizing_aspect_ratio(item.aspect_ratio, item.box_sizing_adjustment);
 
     // Clamp size by min and max width/height. A table cell's stretched width passes its max
     // width, which capped only its contributions ([`GridItemStyle::stretch_past_max_width`]).
@@ -273,6 +289,8 @@ struct GridItemSizing {
     scrollbar_width: f32,
     /// The item's aspect ratio
     aspect_ratio: Option<f32>,
+    /// The padding and border a `content-box` size leaves out
+    box_sizing_adjustment: Size<f32>,
     /// The item's `justify-self`, resolved against its direction
     justify_self: Option<AlignSelf>,
     /// The item's `align-self`
@@ -493,6 +511,7 @@ fn resolve_grid_item(
         contain,
         scrollbar_width,
         aspect_ratio,
+        box_sizing_adjustment,
         justify_self,
         align_self,
         position,
@@ -534,7 +553,7 @@ fn place_grid_item(
     container_border_box_width: f32,
     container_border: Rect<f32>,
     #[cfg(feature = "content_size")] container_is_scroll_container: bool,
-) -> (Rect<f32>, f32, f32) {
+) -> PlacedItem {
     let GridItemSizing {
         overflow,
         #[cfg(feature = "content_size")]
@@ -613,10 +632,14 @@ fn place_grid_item(
             container_is_scroll_container,
         )
     };
-    #[cfg(not(feature = "content_size"))]
-    let contribution = Rect::ZERO;
-
-    (contribution, y, height)
+    PlacedItem {
+        #[cfg(feature = "content_size")]
+        overflow: contribution,
+        y,
+        height,
+        first_baseline: layout_output.baselines.first,
+        bottom_inset: padding.bottom + border.bottom,
+    }
 }
 
 /// Measure a grid item in both axes (its own function, so that the tree's measuring code is on

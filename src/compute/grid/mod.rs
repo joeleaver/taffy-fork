@@ -1,7 +1,8 @@
 //! This module is a partial implementation of the CSS Grid Level 1 specification
 //! <https://www.w3.org/TR/css-grid-1>
 use crate::geometry::{Line, Point, Rect, Size};
-use crate::tree::{LayoutInput, LayoutOutput, NodeId, RunMode};
+use crate::style::AvailableSpace;
+use crate::tree::{LayoutInput, LayoutOutput, NodeId, RequestedAxis, RunMode};
 use crate::util::sys::{f32_max, f32_min, Vec};
 use crate::{Direction, LayoutGridContainer};
 use types::{GridTrack, NamedLineResolver};
@@ -50,36 +51,56 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // function: only the [`Grid`](container::Grid) and the container's size stay in this frame.
     // (Matched by reference: in a debug build, moving the grid out of the result would give this
     // frame a second copy of it.)
+    let mut inputs = inputs;
     let mut setup = container::grid_setup(tree, node, &inputs);
-    let grid = match &mut setup {
-        Ok(grid) => grid,
-        Err(output) => return *output,
+    let (grid, table_height, mut container) = loop {
+        let grid = match &mut setup {
+            Ok(grid) => grid,
+            Err(output) => return *output,
+        };
+
+        // 6. Track Sizing
+        // (Also where only the height is asked for: that is the height at the width measured here. rinch #3998)
+        let measures_width = grid.inner_node_size.width.is_none();
+        let mut column_sum = passes::size_columns_initially(tree, grid);
+        let table_height = passes::table_height(grid, &inputs);
+        let row_sum = passes::size_rows_initially(tree, grid, &table_height);
+        let width_is_of_the_rows = measures_width && passes::width_depends_on_rows(tree, grid);
+        if width_is_of_the_rows && !inputs.available_space.width.is_definite() {
+            column_sum = passes::size_columns_at_row_heights(tree, grid);
+        }
+
+        // 6. Compute container size
+        let mut container = container_size::container_size(grid, &inputs, column_sum, row_sum);
+        if width_is_of_the_rows {
+            if let AvailableSpace::Definite(room) = inputs.available_space.width {
+                container.border_box.width = passes::fit_content_width(tree, node, &inputs, room);
+            }
+        }
+
+        // If only the container's size has been requested. (Where its height has, alone or with its
+        // width, that is the one at the width found.)
+        let is_sized_again = width_is_of_the_rows && inputs.axis != RequestedAxis::Horizontal;
+        if inputs.run_mode == RunMode::ComputeSize && !is_sized_again {
+            return LayoutOutput::from_outer_size(container.border_box);
+        }
+
+        if width_is_of_the_rows {
+            // RINCH (rinch #3998): that was the measurement of the grid's width (a float's, a centred
+            // item's); it is laid out from the start in it, as one that is given its width is.
+            inputs.known_dimensions.width = Some(container.border_box.width);
+            setup = container::grid_setup(tree, node, &inputs);
+            continue;
+        }
+        break (grid, table_height, container);
     };
-
-    // 6. Track Sizing
-    let initial_column_sum = passes::size_columns_initially(tree, grid);
-    let table_height = passes::table_height(grid, &inputs);
-    let initial_row_sum = passes::size_rows_initially(tree, grid, &table_height);
-
-    // 6. Compute container size
-    let mut container = container_size::container_size(grid, &inputs, initial_column_sum, initial_row_sum);
-
-    // If only the container's size has been requested
-    if inputs.run_mode == RunMode::ComputeSize {
-        return LayoutOutput::from_outer_size(container.border_box);
-    }
 
     // 7. Resolve percentage track base sizes
     container_size::resolve_percentage_track_base_sizes(tree, grid, &container);
 
-    let reruns = passes::rerun_track_sizing(tree, grid, &inputs, &table_height);
+    let reruns = passes::rerun_track_sizing(tree, grid, &inputs, &container, &table_height);
     container_size::update_container_size(grid, &mut container, &reruns);
     passes::size_rows_at_final_height(tree, grid, &container, &table_height);
-
-    // If only the container's size has been requested
-    if inputs.run_mode == RunMode::ComputeSize {
-        return LayoutOutput::from_outer_size(container.border_box);
-    }
 
     // 8. Track Alignment
     container_size::align_grid_tracks(grid, &container);

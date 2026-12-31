@@ -128,7 +128,8 @@ pub(super) fn determine_container_main_size(
                                     );
                                 }
                                 let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
-                                (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
+                                let (min, max) = (child.min_size.main(dir), child.max_size.main(dir));
+                                (child.flex_basis.maybe_min(max).maybe_max(min)
                                     + child.margin.main_axis_sum(constants.dir))
                                 .max(padding_border_sum)
                             })
@@ -223,7 +224,7 @@ pub(super) fn determine_container_main_size(
     let inner_main_size = f32_max(outer_main_size - main_content_box_inset, 0.0);
     constants.container_size.set_main(constants.dir, outer_main_size);
     constants.inner_container_size.set_main(constants.dir, inner_main_size);
-    constants.node_inner_size.set_main(constants.dir, Some(inner_main_size));
+    constants.set_inner_main_size(inner_main_size);
 }
 
 /// The outer min- or max-content contribution of `item` to its container's main size: the item
@@ -257,7 +258,7 @@ fn item_intrinsic_main_contribution(
             let measured_main_size = tree.measure_child_size(
                 item.node,
                 known_dimensions,
-                constants.node_inner_size,
+                constants.item_parent_size,
                 available_space,
                 SizingMode::ContentSize,
                 constants.dir.main_axis(),
@@ -331,7 +332,10 @@ fn intrinsic_main_contribution_inputs(
     // Gentest: padding_border_overrides_size_flex_basis_0.html
     let clamping_basis = Some(item.flex_basis).maybe_max(style_preferred);
     let clamping_basis = clamping_basis.filter(|_| basis_measured_alike);
-    let flex_basis_min = clamping_basis.filter(|_| item.flex_shrink == 0.0);
+    // The max main size holds that floor too (rinch #3998): a `flex: none; max-width: 60px` thumbnail
+    // that is 89 wide by its content or its `width` counts 60 (Chrome 159). Not a
+    // max height through its ratio, which does not hold a `flex-basis`.
+    let flex_basis_min = if item.flex_shrink == 0.0 { clamping_basis.maybe_min(item.max_size.main(dir)) } else { None };
     let flex_basis_max = clamping_basis.filter(|_| item.flex_grow == 0.0);
 
     let min_main_size = style_min
