@@ -60,7 +60,8 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         };
 
         // 6. Track Sizing
-        let measures_width = inputs.axis != RequestedAxis::Vertical && grid.inner_node_size.width.is_none();
+        // (Also where only the height is asked for: that is the height at the width measured here. rinch #3998)
+        let measures_width = grid.inner_node_size.width.is_none();
         let mut column_sum = passes::size_columns_initially(tree, grid);
         let table_height = passes::table_height(grid, &inputs);
         let row_sum = passes::size_rows_initially(tree, grid, &table_height);
@@ -77,9 +78,9 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
             }
         }
 
-        // If only the container's size has been requested. (Where its height has, that is the one at the
-        // width found.)
-        let is_sized_again = width_is_of_the_rows && inputs.axis == RequestedAxis::Both;
+        // If only the container's size has been requested. (Where its height has, alone or with its
+        // width, that is the one at the width found.)
+        let is_sized_again = width_is_of_the_rows && inputs.axis != RequestedAxis::Horizontal;
         if inputs.run_mode == RunMode::ComputeSize && !is_sized_again {
             return LayoutOutput::from_outer_size(container.border_box);
         }

@@ -182,7 +182,7 @@ impl FlexItem {
     /// content's size, whatever min or max main size the item has: in a 300px row beside 290px, an
     /// empty `aspect-ratio: 16/9; min-height: 50px; min-width: 0` item shrinks from 89 to 70
     /// (Chrome 159).
-    #[inline]
+    #[inline(always)]
     fn hold_content_through_ratio(&self, dir: FlexDirection, content: f32) -> f32 {
         // Nearly every item has no ratio
         if self.aspect_ratio.is_none() {
@@ -363,7 +363,7 @@ impl AlgoConstants {
     /// The parent size `child` is measured and laid out with: `item_parent_size`, but a table reads
     /// its `min-height: stretch` from this, which is of the height the row has, definite or not (Chrome 159:
     /// 60 in an absolutely positioned row of `min-height: 60px`).
-    #[inline]
+    #[inline(always)]
     fn parent_size_of(&self, child: &FlexItem) -> Size<Option<f32>> {
         *if child.resolves_own_height { &self.node_inner_size } else { &self.item_parent_size }
     }

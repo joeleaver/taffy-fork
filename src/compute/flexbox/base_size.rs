@@ -609,7 +609,7 @@ fn floor_flex_basis_and_style_minimum(constants: &AlgoConstants, child: &mut Fle
 
 /// `child`'s automatic minimum main size (css-flexbox-1 §4.5) from its min-content main size,
 /// as measured with `inputs`
-#[inline]
+#[inline(always)]
 fn automatic_minimum_main_size(
     dir: FlexDirection,
     child: &FlexItem,

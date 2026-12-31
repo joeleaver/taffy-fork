@@ -117,6 +117,50 @@ fn a_shrink_to_fit_grid_is_as_wide_as_its_rows_make_its_ratio_items() {
     }
 }
 
+/// Shrink-to-fit toasts in an `align-items: flex-end` column (in a `justify-items: end` grid too), whose
+/// heights are asked for before their widths are known: an avatar beside six 45x18 words, which take three
+/// lines beside it. Each toast is as tall as at the width it gets, and the next starts below it.
+#[test]
+fn a_shrink_to_fit_grid_is_as_tall_as_its_text_at_its_own_width() {
+    let column = Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+        align_items: Some(AlignItems::FLEX_END),
+        ..Default::default()
+    };
+    let grid = Style { display: Display::Grid, justify_items: Some(AlignItems::END), ..Default::default() };
+    for stack in [column, grid] {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let mut toasts = vec![];
+        for _ in 0..2 {
+            let min_size = Size { width: auto(), height: length(32.0) };
+            let avatar = tree.new_leaf(Style { aspect_ratio: Some(1.0), min_size, ..Default::default() }).unwrap();
+            let word = Style { size: px(45.0, 18.0), flex_shrink: 0.0, ..Default::default() };
+            let words: Vec<_> = (0..6).map(|_| tree.new_leaf(word.clone()).unwrap()).collect();
+            let text = Style { display: Display::Flex, flex_wrap: FlexWrap::Wrap, ..Default::default() };
+            let text = tree.new_with_children(text, &words).unwrap();
+            let toast = Style {
+                display: Display::Grid,
+                grid_template_columns: vec![auto(), minmax(length(0.0), fr(1.0))],
+                gap: length(8.0),
+                padding: length(8.0),
+                ..Default::default()
+            };
+            toasts.push((tree.new_with_children(toast, &[avatar, text]).unwrap(), text));
+        }
+        let size = Size { width: length(180.0), height: auto() };
+        let stack = Style { size, gap: length(8.0), ..stack };
+        let stack = tree.new_with_children(stack, &[toasts[0].0, toasts[1].0]).unwrap();
+        tree.compute_layout(stack, Size::MAX_CONTENT).unwrap();
+        assert_eq!(tree.layout(stack).unwrap().size, Size { width: 180.0, height: 148.0 });
+        for ((toast, text), top) in toasts.into_iter().zip([0.0, 78.0]) {
+            let (toast, text) = (tree.layout(toast).unwrap(), tree.layout(text).unwrap());
+            assert_eq!((toast.location.y, toast.size), (top, Size { width: 180.0, height: 70.0 }));
+            assert_eq!((text.location.x, text.size), (70.0, Size { width: 102.0, height: 54.0 }));
+        }
+    }
+}
+
 /// A stretched ratio item with a `min-height` asks its `1fr` column for the width its row's height gives
 /// it: 200 in the 100px row beside it, not the 80 of its min height, which would leave it 150.
 #[test]
