@@ -118,7 +118,7 @@ fn resolve_cross_min_max_keywords(
         width: AvailableSpace::Definite(child.target_size.width),
         height: available_space.height.map_definite_value(|val| constants.divided_cross_space(val)),
     };
-    let (node, parent_size) = (child.node, constants.parent_size_of(child));
+    let (node, parent_size) = (child.node, constants.item_parent_size);
     let resolve = |tree: &mut _, style| {
         resolve_min_max_keyword(
             tree,
@@ -190,7 +190,7 @@ fn hypothetical_cross_inputs(
     let child_available_cross = match resolve_sizing_keyword(
         child.size_style.cross(constants.dir),
         cross_stretch_size,
-        constants.parent_size_of(child).cross(constants.dir),
+        constants.item_parent_size.cross(constants.dir),
     ) {
         Some(SizingKeywordResolution::Measure(available)) => available,
         _ => child_available_cross,
@@ -295,7 +295,7 @@ fn columns_minimum_width(
     tree.measure_child_size(
         child.node,
         Size::NONE,
-        constants.parent_size_of(child),
+        constants.item_parent_size,
         Size { width: AvailableSpace::MinContent, height: known_main },
         SizingMode::ContentSize,
         crate::AbsoluteAxis::Horizontal,
@@ -645,7 +645,7 @@ fn measure_stretched_table(
         axis: RequestedAxis::Vertical,
         known_dimensions: known_dimensions.map(Some),
         known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-        parent_size: constants.parent_size_of(child),
+        parent_size: constants.node_inner_size,
         available_space: known_dimensions.map(AvailableSpace::Definite),
         vertical_margins_are_collapsible: Line::FALSE,
         known_height_is_outer: true,

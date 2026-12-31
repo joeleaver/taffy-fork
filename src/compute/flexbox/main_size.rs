@@ -258,7 +258,7 @@ fn item_intrinsic_main_contribution(
             let measured_main_size = tree.measure_child_size(
                 item.node,
                 known_dimensions,
-                constants.parent_size_of(item),
+                constants.item_parent_size,
                 available_space,
                 SizingMode::ContentSize,
                 constants.dir.main_axis(),

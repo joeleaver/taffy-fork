@@ -360,9 +360,9 @@ struct AlgoConstants {
 }
 
 impl AlgoConstants {
-    /// The parent size `child` is measured and laid out with: `item_parent_size`, but a table reads
+    /// The parent size `child` is asked its height and laid out with: `item_parent_size`, but a table reads
     /// its `min-height: stretch` from this, which is of the height the row has, definite or not (Chrome 159:
-    /// 60 in an absolutely positioned row of `min-height: 60px`).
+    /// 60 in an absolutely positioned row of `min-height: 60px`). Its width does not depend on that.
     #[inline(always)]
     fn parent_size_of(&self, child: &FlexItem) -> Size<Option<f32>> {
         *if child.resolves_own_height { &self.node_inner_size } else { &self.item_parent_size }
