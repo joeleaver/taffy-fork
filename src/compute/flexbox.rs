@@ -188,6 +188,12 @@ impl FlexItem {
         if self.aspect_ratio.is_none() {
             return content;
         }
+        self.hold_through_ratio(dir, content)
+    }
+
+    /// `content` within the item's min and max cross sizes through its aspect ratio
+    #[inline(never)]
+    fn hold_through_ratio(&self, dir: FlexDirection, content: f32) -> f32 {
         let through_ratio =
             |limit: Size<Option<f32>>| limit.cross(dir).and_then(|cross| self.main_through_ratio(dir, cross));
         content.maybe_min(through_ratio(self.max_size)).maybe_max(through_ratio(self.min_size))
@@ -336,9 +342,11 @@ struct AlgoConstants {
     has_definite_main_size: bool,
     /// Whether the node has a known cross size which is definite
     has_definite_cross_size: bool,
-    /// RINCH (rinch #3998): whether this is a row whose height is known but not definite
-    /// ([`Self::item_parent_size`])
-    row_height_is_from_content: bool,
+    /// RINCH (rinch #3998): the size the items' percentages resolve against: [`Self::node_inner_size`],
+    /// but a row's height that is known and not definite is no part of it. An `auto` height, absolutely
+    /// positioned row is laid out at the height it measured, and its items must be asked the same then
+    /// as while it was measured.
+    item_parent_size: Size<Option<f32>>,
     /// Whether the cross-axis space that non-stretched items are fit-content sized into is
     /// definite (either the node's cross size is definite, or the cross-axis available space is).
     /// A size resolved by fit-content sizing against definite available space is itself definite
@@ -352,28 +360,19 @@ struct AlgoConstants {
 }
 
 impl AlgoConstants {
-    /// RINCH (rinch #3998): the size the items' percentages resolve against. A row's height that is known
-    /// but not definite is no part of it: an `auto` height, absolutely positioned row is laid out at the
-    /// height it measured, and its items must be asked the same then as while it was measured.
-    #[inline]
-    fn item_parent_size(&self) -> Size<Option<f32>> {
-        if self.row_height_is_from_content {
-            Size { height: None, ..self.node_inner_size }
-        } else {
-            self.node_inner_size
-        }
-    }
-
-    /// The parent size `child` is measured and laid out with: [`Self::item_parent_size`], but a table reads
+    /// The parent size `child` is measured and laid out with: `item_parent_size`, but a table reads
     /// its `min-height: stretch` from this, which is of the height the row has, definite or not (Chrome 159:
     /// 60 in an absolutely positioned row of `min-height: 60px`).
     #[inline]
     fn parent_size_of(&self, child: &FlexItem) -> Size<Option<f32>> {
-        if child.resolves_own_height {
-            self.node_inner_size
-        } else {
-            self.item_parent_size()
-        }
+        *if child.resolves_own_height { &self.node_inner_size } else { &self.item_parent_size }
+    }
+
+    /// Records the main size of the content box in the sizes the items are asked with
+    #[inline]
+    fn set_inner_main_size(&mut self, inner_main_size: f32) {
+        self.node_inner_size.set_main(self.dir, Some(inner_main_size));
+        self.item_parent_size.set_main(self.dir, Some(inner_main_size));
     }
 
     /// When a multi-line container requests a minimum number of lines (`flex-line-count`),
@@ -560,7 +559,7 @@ fn use_known_main_size(constants: &mut AlgoConstants) -> bool {
 /// re-resolves the main-axis gap against it.
 #[inline(never)]
 fn after_container_main_size(tree: &impl LayoutFlexboxContainer, node: NodeId, constants: &mut AlgoConstants) {
-    constants.node_inner_size.set_main(constants.dir, Some(constants.inner_container_size.main(constants.dir)));
+    constants.set_inner_main_size(constants.inner_container_size.main(constants.dir));
     constants.node_outer_size.set_main(constants.dir, Some(constants.container_size.main(constants.dir)));
 
     debug_log!("constants.node_outer_size", dbg:constants.node_outer_size);
